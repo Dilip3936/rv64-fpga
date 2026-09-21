@@ -13,6 +13,7 @@ module reg_file(
     logic [63:0] reg_array [31:0]; 
 
     always_ff @(posedge clk) begin
+        reg_array[0] <= 64'b0; 
         if (rst) begin
             for (int i=0; i<32; i++) reg_array[i] <= 64'b0;
         end 
