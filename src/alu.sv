@@ -11,6 +11,8 @@ module alu(
 );
 
     always_comb begin
+        rd = 64'd0;
+        branch_taken = 1'b0;
         if (!enable) begin
             rd = 64'd0;
         end else begin
