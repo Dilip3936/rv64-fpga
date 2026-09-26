@@ -1,8 +1,6 @@
 `timescale 1ns/1ps
 
 module alu_integrate_tb;
-
-    // Testbench signals
     logic        clk;
     logic        rst;
     logic [31:0] i_instr;
@@ -13,7 +11,6 @@ module alu_integrate_tb;
     logic [63:0] o_alu_result;
     logic        o_branch_taken;
 
-    // Instantiate Wrapper
     alu_integrate uut (
         .clk           (clk),
         .rst           (rst),
@@ -25,84 +22,84 @@ module alu_integrate_tb;
         .o_branch_taken(o_branch_taken)
     );
 
-    // Clock Generation (100 MHz)
     initial begin
         clk = 0;
         forever #5 clk = ~clk;
     end
 
-    // Stimulus
+    integer fd;
+    integer scan_return;
+    
+    logic [31:0] file_instr;
+    logic        file_reg_we;
+    logic        file_alu_src;
+    logic [63:0] file_exp_alu;
+    logic        file_exp_br;
+    
+    reg [63:0] file_instr_name; 
+
+    integer tests_passed = 0;
+    integer tests_failed = 0;
+
     initial begin
-        // For GTKWave dumping (Icarus Verilog standard)
         $dumpfile("dump.vcd");
         $dumpvars(0, alu_integrate_tb);
 
-        // Initialize inputs
-        i_instr = 32'd0;
-        i_reg_we = 0;
-        i_reg_wdata = 64'd0;
-        i_alu_src = 0;
         rst = 1;
-
+        i_instr = 0;
+        i_reg_we = 0;
+        i_alu_src = 0;
         #10;
         rst = 0;
         #10;
 
-        // ----------------------------------------------------
-        // TEST 1: ADDI x1, x0, 15
-        // instr = 0x00f00093
-        // opcode=0010011, rd=00001, funct3=000, rs1=00000, imm=000000001111
-        // ----------------------------------------------------
-        $display("Test 1: ADDI x1, x0, 15");
-        i_instr   = 32'h00f00093;
-        i_alu_src = 1; // Use Immediate
-        #1;          // Let combinational logic settle
+        fd = $fopen("outputs/testcases.txt", "r");
+        if (fd == 0) begin
+            $display("ERROR: Could not open testcases.txt");
+            $finish;
+        end
+
+        while (!$feof(fd)) begin
+            scan_return = $fscanf(fd, "%h %b %b %h %b %s\n", 
+                                  file_instr, file_reg_we, file_alu_src, file_exp_alu, file_exp_br, file_instr_name);
+            if (scan_return == 6) begin
+                i_instr   = file_instr;
+                i_alu_src = file_alu_src;
+                #1; 
+
+                if (o_alu_result !== file_exp_alu || o_branch_taken !== file_exp_br) begin
+                    $display("FAIL | Instr: %0s (%h) | EXP ALU: %h GOT: %h | EXP BR: %b GOT: %b", 
+                              file_instr_name, file_instr, file_exp_alu, o_alu_result, file_exp_br, o_branch_taken);
+                    tests_failed++;
+                end else begin
+                    tests_passed++;
+                    // Print progress every 1000 tests to avoid slowing down simulation
+                    if (tests_passed % 1000 == 0) begin
+                        $display("Passed %0d tests so far...", tests_passed);
+                    end
+                end
+
+                // 3. Emulate Writeback Stage (Synchronous)
+                if (file_reg_we) begin
+                    i_reg_wdata = file_exp_alu; // Use golden expected data to prevent cascading errors
+                    i_reg_we    = 1;
+                end else begin
+                    i_reg_we    = 0;
+                end
+
+                
+                #9; 
+                i_reg_we = 0;
+            end
+        end
+
+        $fclose(fd);
         
-        // Emulate Writeback stage (bypass pipeline for test)
-        i_reg_wdata = o_alu_result; 
-        i_reg_we    = 1;
-        #9; // Wait for clock edge to write to regfile
-        i_reg_we = 0;
-
-        // ----------------------------------------------------
-        // TEST 2: ADDI x2, x0, 10
-        // instr = 0x00a00113
-        // ----------------------------------------------------
-        $display("Test 2: ADDI x2, x0, 10");
-        i_instr   = 32'h00a00113;
-        i_alu_src = 1; 
-        #1;
-        i_reg_wdata = o_alu_result; 
-        i_reg_we    = 1;
-        #9;
-        i_reg_we = 0;
-
-        // ----------------------------------------------------
-        // TEST 3: SUB x3, x1, x2 (x3 = 15 - 10 = 5)
-        // instr = 0x402081b3
-        // opcode=0110011, rd=00011, funct3=000, rs1=00001, rs2=00010, funct7=0100000
-        // ----------------------------------------------------
-        $display("Test 3: SUB x3, x1, x2");
-        i_instr   = 32'h402081b3;
-        i_alu_src = 0; // Use rs2, not imm
-        #1;
-        i_reg_wdata = o_alu_result; 
-        i_reg_we    = 1;
-        #9;
-        i_reg_we = 0;
-
-        // ----------------------------------------------------
-        // TEST 4: BEQ x1, x2 (15 == 10? Should be 0)
-        // instr = 0x00208063
-        // opcode=1100011, funct3=000
-        // ----------------------------------------------------
-        $display("Test 4: BEQ x1, x2");
-        i_instr   = 32'h00208063;
-        i_alu_src = 0; 
-        #10;
-        if (o_branch_taken == 1'b0) $display("PASS: BEQ not taken.");
-        else $display("FAIL: BEQ taken.");
-
+        $display("========================================");
+        $display("TESTING COMPLETE");
+        $display("PASSED: %0d", tests_passed);
+        $display("FAILED: %0d", tests_failed);
+        $display("========================================");
         $finish;
     end
 endmodule

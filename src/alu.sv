@@ -24,7 +24,7 @@ module alu(
                 `ALU_AND:  rd = rs1 & rs2;
                 `ALU_SLL:  rd = rs1 << (rs2 & 64'h3F);
                 `ALU_SRL:  rd = rs1 >> (rs2 & 64'h3F);
-                `ALU_SRA:  rd = $signed(rs1) >>> (rs2 & 64'h3F);// <--- ADDED $signed()
+                `ALU_SRA:  rd = $signed(rs1) >>> (rs2 & 64'h3F);
                 `ALU_SLT:  rd = ($signed(rs1) <$signed(rs2)) ? 64'd1 : 64'd0; 
                 `ALU_SLTU: rd = (rs1 < rs2) ? 64'd1 : 64'd0;
 
