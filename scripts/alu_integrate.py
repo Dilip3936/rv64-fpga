@@ -59,7 +59,7 @@ def sim_I_type(name, rd, rs1, imm12, funct3):
     
     R[rd] = to_u64(res) if rd != 0 else 0
     # MODIFIED: pass to_u64(res) instead of R[rd]
-    add_test(name, instr, 1, 1, to_u64(res), 0)
+    add_test(name, instr, 1, 1, R[rd], 0)  # For I-type
 
 def sim_R_type(name, rd, rs1, rs2, funct3, funct7):
     global R
@@ -80,7 +80,7 @@ def sim_R_type(name, rd, rs1, rs2, funct3, funct7):
     # In sim_R_type:
     R[rd] = to_u64(res) if rd != 0 else 0
     # MODIFIED: pass to_u64(res) instead of R[rd]
-    add_test(name, instr, 1, 0, to_u64(res), 0)
+    add_test(name, instr, 1, 0, R[rd], 0)  # For R-type
 
 def sim_B_type(name, rs1, rs2, funct3):
     global R

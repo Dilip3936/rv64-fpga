@@ -6,7 +6,7 @@ module imm_gen (
     logic [6:0] opcode;
     assign opcode = i_instr[6:0];
 
-    always_comb begin
+    always @(*) begin
         case (opcode)
             // I-Type
             7'b0010011, 7'b0000011, 7'b1100111, 7'b0011011: 
