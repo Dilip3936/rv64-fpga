@@ -1,7 +1,7 @@
 module decode_stage (
     input  logic        clk,
     input  logic [31:0] i_instr,
-    input  logic        i_rst,    
+    input  logic        i_rst,
 
     input  logic        i_wb_reg_we,
     input  logic [4:0]  i_wb_rd_addr,
@@ -16,15 +16,17 @@ module decode_stage (
     output logic [4:0]  o_rd_addr,
 
     // control outputs
-    output logic [4:0]  o_alu_op,  
-    output logic        o_alu_src, 
-    output logic        o_branch,  
-    output logic        o_jump,    
+    output logic [4:0]  o_alu_op,
+    output logic        o_alu_src,
+    output logic        o_branch,
+    output logic        o_jump,
 
     output logic        o_mem_read,
     output logic        o_mem_write,
     output logic        o_reg_write,
-    output logic [1:0]  o_wb_sel
+    output logic [1:0]  o_wb_sel,
+    output logic [1:0]  o_mem_size,     // 00=B, 01=H, 10=W, 11=D
+    output logic        o_mem_unsigned  // 1 = zero-extend, 0 = sign-extend
 );
 
     assign o_rs1_addr = i_instr[19:15];
@@ -35,15 +37,15 @@ module decode_stage (
     assign opcode = i_instr[6:0];
 
     reg_file u_reg_file (
-        .clk      (clk),
-        .rst      (i_rst),
-        .reg_write_en     (i_wb_reg_we), 
-        .rd_addr     (i_wb_rd_addr),
-        .write_data  (i_wb_data),   
-        .rs1_addr (o_rs1_addr),     
-        .rs2_addr (o_rs2_addr),     
-        .rs1_data (o_rs1_data),
-        .rs2_data (o_rs2_data)
+        .clk          (clk),
+        .rst          (i_rst),
+        .reg_write_en (i_wb_reg_we),
+        .rd_addr      (i_wb_rd_addr),
+        .write_data   (i_wb_data),
+        .rs1_addr     (o_rs1_addr),
+        .rs2_addr     (o_rs2_addr),
+        .rs1_data     (o_rs1_data),
+        .rs2_data     (o_rs2_data)
     );
 
     imm_gen u_imm_gen (
@@ -52,14 +54,17 @@ module decode_stage (
     );
 
     main_control u_main_ctrl (
-        .i_opcode    (opcode),
-        .o_alu_src   (o_alu_src),
-        .o_reg_write (o_reg_write),
-        .o_mem_read  (o_mem_read),
-        .o_mem_write (o_mem_write),
-        .o_branch    (o_branch),
-        .o_jump      (o_jump),
-        .o_wb_sel    (o_wb_sel)
+        .i_opcode      (opcode),
+        .i_funct3      (i_instr[14:12]),
+        .o_alu_src     (o_alu_src),
+        .o_reg_write   (o_reg_write),
+        .o_mem_read    (o_mem_read),
+        .o_mem_write   (o_mem_write),
+        .o_branch      (o_branch),
+        .o_jump        (o_jump),
+        .o_wb_sel      (o_wb_sel),
+        .o_mem_size    (o_mem_size),
+        .o_mem_unsigned(o_mem_unsigned)
     );
 
     alu_control u_alu_ctrl (

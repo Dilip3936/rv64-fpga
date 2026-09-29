@@ -59,15 +59,15 @@ module cpu_top (
         .i_wb_reg_we  (reg_write),
         .i_wb_rd_addr (rd_addr),
         .i_wb_data    (wb_data),
-        
+
         .o_rs1_data   (rs1_data),
         .o_rs2_data   (rs2_data),
         .o_imm        (imm),
-        
+
         .o_rs1_addr   (rs1_addr),
         .o_rs2_addr   (rs2_addr),
         .o_rd_addr    (rd_addr),
-        
+
         .o_alu_op     (alu_op),
         .o_alu_src    (alu_src),
         .o_branch     (branch),
@@ -75,7 +75,9 @@ module cpu_top (
         .o_mem_read   (mem_read),
         .o_mem_write  (mem_write),
         .o_reg_write  (reg_write),
-        .o_wb_sel     (wb_sel)
+        .o_wb_sel     (wb_sel),
+        .o_mem_size   (mem_size),
+        .o_mem_unsigned(mem_unsigned)
     );
 
     execute_stage u_execute (
