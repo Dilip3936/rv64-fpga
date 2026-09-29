@@ -10,7 +10,9 @@ module main_control (
     output logic       o_jump,
     output logic [1:0] o_wb_sel,
     output logic [1:0] o_mem_size,      // 00=B, 01=H, 10=W, 11=D
-    output logic       o_mem_unsigned   // 1 = zero-extend, 0 = sign-extend
+    output logic       o_mem_unsigned,  // 1 = zero-extend, 0 = sign-extend
+    output logic       o_pc_sel,        // 1 = use PC as ALU operand A (AUIPC)
+    output logic       o_is_word        // 1 = truncate ALU result to 32-bit and sign-extend
 );
 
     always_comb begin
@@ -24,17 +26,32 @@ module main_control (
         o_wb_sel       = 2'b00; // write back from ALU by default
         o_mem_size     = 2'b11; // default: doubleword (safe for non-mem ops)
         o_mem_unsigned = 1'b0;
+        o_pc_sel       = 1'b0;  // use rs1 as ALU operand A
+        o_is_word      = 1'b0;  // full 64-bit result
 
         case (i_opcode)
-            // R-Type
+            // R-Type (64-bit)
             7'b0110011: begin
                 o_reg_write = 1'b1;
             end
 
-            // I-Type
-            7'b0010011, 7'b0011011: begin
+            // R-Type word (32-bit): ADDW, SUBW, SLLW, SRLW, SRAW
+            7'b0111011: begin
+                o_reg_write = 1'b1;
+                o_is_word   = 1'b1;
+            end
+
+            // I-Type arithmetic (64-bit): ADDI, SLTI, XORI, ORI, ANDI, SLLI, SRLI, SRAI
+            7'b0010011: begin
                 o_alu_src   = 1'b1;
                 o_reg_write = 1'b1;
+            end
+
+            // I-Type word (32-bit): ADDIW, SLLIW, SRLIW, SRAIW
+            7'b0011011: begin
+                o_alu_src   = 1'b1;
+                o_reg_write = 1'b1;
+                o_is_word   = 1'b1;
             end
 
             // Load Instructions
@@ -91,7 +108,15 @@ module main_control (
                 o_wb_sel    = 2'b10; // Write back PC + 4
             end
 
-            // LUI
+            // AUIPC — rd = PC + (imm << 12)
+            7'b0010111: begin
+                o_alu_src   = 1'b1;  // imm as operand B
+                o_pc_sel    = 1'b1;  // PC as operand A (not rs1)
+                o_reg_write = 1'b1;
+                // wb_sel = 2'b00: ALU result (PC+imm) written to rd
+            end
+
+            // LUI — rd = imm (ALU_LUI passes imm straight through)
             7'b0110111: begin
                 o_alu_src   = 1'b1;
                 o_reg_write = 1'b1;

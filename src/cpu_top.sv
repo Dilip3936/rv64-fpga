@@ -28,13 +28,15 @@ module cpu_top (
     
     logic [1:0]  mem_size;
     logic        mem_unsigned;
+    logic        pc_sel;        // 1 = use PC as ALU operand A (AUIPC)
+    logic        is_word;       // 1 = sign-extend ALU result[31:0] to 64 bits
 
     // Execute to Memory & Writeback
     logic [63:0] alu_result;
-    
+
     // Memory to Writeback
     logic [63:0] mem_data;
-    
+
     // Writeback to Decode
     logic [63:0] wb_data;
 
@@ -77,21 +79,23 @@ module cpu_top (
         .o_reg_write  (reg_write),
         .o_wb_sel     (wb_sel),
         .o_mem_size   (mem_size),
-        .o_mem_unsigned(mem_unsigned)
+        .o_mem_unsigned(mem_unsigned),
+        .o_pc_sel      (pc_sel),
+        .o_is_word     (is_word)
     );
 
     execute_stage u_execute (
-        .clk             (clk),
-        .rst             (rst),
         .i_alu_op        (alu_op),
         .i_alu_src       (alu_src),
+        .i_pc_sel        (pc_sel),
+        .i_is_word       (is_word),
         .i_branch        (branch),
         .i_jump          (jump),
         .i_rs1_data      (rs1_data),
         .i_rs2_data      (rs2_data),
         .i_imm           (imm),
         .i_pc            (pc),
-        
+
         .o_alu_result    (alu_result),
         .o_branch_target (branch_target),
         .o_branch_taken  (branch_taken)

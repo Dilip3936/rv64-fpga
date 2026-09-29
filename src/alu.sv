@@ -1,4 +1,4 @@
-// ALU for RISC-V RV64I 
+// ALU for RISC-V RV64I
 `include "headers/alu_pkg.svh"
 
 module alu(
@@ -27,6 +27,7 @@ module alu(
                 `ALU_SRA:  rd = $signed(rs1) >>> (rs2 & 64'h3F);
                 `ALU_SLT:  rd = ($signed(rs1) <$signed(rs2)) ? 64'd1 : 64'd0; 
                 `ALU_SLTU: rd = (rs1 < rs2) ? 64'd1 : 64'd0;
+                `ALU_LUI:  rd = rs2;   // pass immediate straight through; rs1 ignored
 
                 `ALU_BEQ:   branch_taken = (rs1 == rs2);
                 `ALU_BNE:   branch_taken = (rs1 != rs2);

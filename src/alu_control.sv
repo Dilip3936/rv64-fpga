@@ -8,35 +8,58 @@ module alu_control (
 );
 
     always_comb begin
-        // prevent inferred latches
-        o_alu_op = {1'b0, `ALU_ADD}; 
+        // default:
+        o_alu_op = `ALU_ADD;
 
         case (i_opcode)
-            // R-Type Instructions
+            // R-Type
             7'b0110011: begin
                 case (i_funct3)
-                    3'b000: o_alu_op = i_funct7_5 ? {1'b0, `ALU_SUB} : {1'b0, `ALU_ADD};
-                    3'b001: o_alu_op = {1'b0, `ALU_SLL};
-                    3'b010: o_alu_op = {1'b0, `ALU_SLT};
-                    3'b011: o_alu_op = {1'b0, `ALU_SLTU};
-                    3'b100: o_alu_op = {1'b0, `ALU_XOR};
-                    3'b101: o_alu_op = i_funct7_5 ? {1'b0, `ALU_SRA} : {1'b0, `ALU_SRL};
-                    3'b110: o_alu_op = {1'b0, `ALU_OR};
-                    3'b111: o_alu_op = {1'b0, `ALU_AND};
+                    3'b000: o_alu_op = i_funct7_5 ? `ALU_SUB : `ALU_ADD;
+                    3'b001: o_alu_op = `ALU_SLL;
+                    3'b010: o_alu_op = `ALU_SLT;
+                    3'b011: o_alu_op = `ALU_SLTU;
+                    3'b100: o_alu_op = `ALU_XOR;
+                    3'b101: o_alu_op = i_funct7_5 ? `ALU_SRA : `ALU_SRL;
+                    3'b110: o_alu_op = `ALU_OR;
+                    3'b111: o_alu_op = `ALU_AND;
+                    default: o_alu_op = `ALU_ADD;
+                endcase
+            end
+
+            // R-Type word (32-bit): ADDW, SUBW, SLLW, SRLW, SRAW
+            // Same funct3 map — is_word flag in execute handles sign-extension
+            7'b0111011: begin
+                case (i_funct3)
+                    3'b000: o_alu_op = i_funct7_5 ? `ALU_SUB : `ALU_ADD;
+                    3'b001: o_alu_op = `ALU_SLL;
+                    3'b101: o_alu_op = i_funct7_5 ? `ALU_SRA : `ALU_SRL;
+                    default: o_alu_op = `ALU_ADD;
                 endcase
             end
 
             // I-Type Instructions
             7'b0010011: begin
                 case (i_funct3)
-                    3'b000: o_alu_op = {1'b0, `ALU_ADD}; // ADDI does not use funct7
-                    3'b001: o_alu_op = {1'b0, `ALU_SLL};
-                    3'b010: o_alu_op = {1'b0, `ALU_SLT};
-                    3'b011: o_alu_op = {1'b0, `ALU_SLTU};
-                    3'b100: o_alu_op = {1'b0, `ALU_XOR};
-                    3'b101: o_alu_op = i_funct7_5 ? {1'b0, `ALU_SRA} : {1'b0, `ALU_SRL}; // SRAI vs SRLI
-                    3'b110: o_alu_op = {1'b0, `ALU_OR};
-                    3'b111: o_alu_op = {1'b0, `ALU_AND};
+                    3'b000: o_alu_op = `ALU_ADD;
+                    3'b001: o_alu_op = `ALU_SLL;
+                    3'b010: o_alu_op = `ALU_SLT;
+                    3'b011: o_alu_op = `ALU_SLTU;
+                    3'b100: o_alu_op = `ALU_XOR;
+                    3'b101: o_alu_op = i_funct7_5 ? `ALU_SRA : `ALU_SRL;
+                    3'b110: o_alu_op = `ALU_OR;
+                    3'b111: o_alu_op = `ALU_AND;
+                    default: o_alu_op = `ALU_ADD;
+                endcase
+            end
+
+            // RV64 I-Type word ops (ADDIW, SLLIW, SRLIW, SRAIW)
+            7'b0011011: begin
+                case (i_funct3)
+                    3'b000: o_alu_op = `ALU_ADD;
+                    3'b001: o_alu_op = `ALU_SLL;
+                    3'b101: o_alu_op = i_funct7_5 ? `ALU_SRA : `ALU_SRL;
+                    default: o_alu_op = `ALU_ADD;
                 endcase
             end
 
@@ -49,29 +72,24 @@ module alu_control (
                     3'b101: o_alu_op = `ALU_BGE;
                     3'b110: o_alu_op = `ALU_BLTU;
                     3'b111: o_alu_op = `ALU_BGEU;
-                    default: o_alu_op = {1'b0, `ALU_ADD};
+                    default: o_alu_op = `ALU_ADD;
                 endcase
             end
 
-            // Loads, Stores, Jumps, and AUIPC
+            // Loads, Stores, JAL, JALR, AUIPC
             7'b0000011, // Loads
             7'b0100011, // Stores
-            7'b0010111, // AUIPC
+            7'b0010111, // AUIPC  (operand A will be PC via pc_sel mux)
             7'b1101111, // JAL
             7'b1100111: // JALR
-            begin
-                // All of these require basic addition for target/address calculation
-                o_alu_op = {1'b0, `ALU_ADD}; 
-            end
-            
-            // LUI (Load Upper Immediate)
-            7'b0110111: begin
-                o_alu_op = {1'b0, `ALU_ADD};
-            end
+                o_alu_op = `ALU_ADD;
 
-            default: begin
-                o_alu_op = {1'b0, `ALU_ADD}; 
-            end
+            // LUI — pass immediate straight through (rs1 = 0 not needed; ALU_LUI ignores rs1)
+            7'b0110111:
+                o_alu_op = `ALU_LUI;
+
+            default:
+                o_alu_op = `ALU_ADD;
         endcase
     end
 endmodule

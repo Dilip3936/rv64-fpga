@@ -26,7 +26,9 @@ module decode_stage (
     output logic        o_reg_write,
     output logic [1:0]  o_wb_sel,
     output logic [1:0]  o_mem_size,     // 00=B, 01=H, 10=W, 11=D
-    output logic        o_mem_unsigned  // 1 = zero-extend, 0 = sign-extend
+    output logic        o_mem_unsigned, // 1 = zero-extend, 0 = sign-extend
+    output logic        o_pc_sel,       // 1 = use PC as ALU operand A (AUIPC)
+    output logic        o_is_word       // 1 = truncate ALU result to 32-bit and sign-extend
 );
 
     assign o_rs1_addr = i_instr[19:15];
@@ -64,7 +66,9 @@ module decode_stage (
         .o_jump        (o_jump),
         .o_wb_sel      (o_wb_sel),
         .o_mem_size    (o_mem_size),
-        .o_mem_unsigned(o_mem_unsigned)
+        .o_mem_unsigned(o_mem_unsigned),
+        .o_pc_sel      (o_pc_sel),
+        .o_is_word     (o_is_word)
     );
 
     alu_control u_alu_ctrl (
