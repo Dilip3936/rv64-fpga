@@ -1,69 +1,56 @@
-`timescale 1ns / 1ps
+`timescale 1ns/1ps
 
-module tb_cpu_top;
-
-    // Testbench signals
+module cpu_top_pipe_tb;
     logic clk;
     logic rst;
 
-    // Array to hold expected register values from Python
-    logic [63:0] expected_regs [0:31];
-    
-    // Status flag
-    integer errors = 0;
+    integer tests_passed = 0;
+    integer tests_failed = 0;
 
-    // Instantiate the CPU
-    cpu_top u_dut (
+    // Top level instantiation
+    cpu_top_pipe uut (
         .clk(clk),
         .rst(rst)
     );
 
-    // Clock generation (100MHz)
+    // Clock generation
     initial begin
         clk = 0;
         forever #5 clk = ~clk;
     end
 
+    // Test sequence and output checking
     initial begin
-        // 1. Load the machine code into the CPU's instruction memory
-        $readmemh("tb/imem.hex", u_dut.u_imem.mem);
-        
-        // 2. Load the Python golden output into our testbench array
-        $readmemh("tb/expected_regs.hex", expected_regs);
+        $dumpfile("dump.vcd");
+        $dumpvars(0, cpu_top_pipe_tb);
 
-        // 3. Reset the CPU
         rst = 1;
-        #10;
+        #20;
         rst = 0;
 
-        // 4. Let the CPU run for enough cycles to finish the program
-        // (3 instructions take 3 clock cycles in a single-cycle CPU. 
-        // We run for 5 to be safe).
-        #150;
-        
-        // 5. Compare the Hardware Register File vs Golden Model Register File
-        $display("\n-----------------------------------------");
-        $display("   STARTING AUTOMATED REGISTER CHECK       ");
-        $display("-----------------------------------------");
-        
-        for (int i = 0; i < 32; i++) begin
-            // Peek into the CPU hierarchy to read the actual register array
-            if (u_dut.u_decode.u_reg_file.reg_array[i] !== expected_regs[i]) begin
-                $display("FAIL: x%0d | Expected: %16x | Got: %16x", 
-                         i, expected_regs[i], u_dut.u_decode.u_reg_file.reg_array[i]);
-                errors++;
-            end
-        end
+        // Wait 250ns (25 cycles) for the padded pipelined program to complete
+        #250;
 
-        // 6. Print Final Verdict
-        $display("-----------------------------------------");
-        if (errors == 0)
-            $display("SUCCESS! CPU matches Python Golden Model.");
-        else
-            $display("TEST FAILED with %0d errors.", errors);
-        $display("-----------------------------------------\n");
+        // Check if arithmetic and pipeline register handoffs were correct
+        if (uut.u_decode.u_reg_file.reg_array[1] == 64'd15) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[2] == 64'd20) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[3] == 64'd35) tests_passed++; else tests_failed++;
+        
+        // Check if memory stage and store instruction worked
+        if (uut.u_memory.u_dmem.mem[0] == 64'd35) tests_passed++; else tests_failed++;
+        
+        // Check if load instruction wrote back properly
+        if (uut.u_decode.u_reg_file.reg_array[4] == 64'd35) tests_passed++; else tests_failed++;
+
+        $display("========================================");
+        $display("Tests Passed: %0d", tests_passed);
+        $display("Tests Failed: %0d", tests_failed);
+        if (tests_failed == 0) 
+            $display("SUCCESS: 5-Stage Pipeline integration is correct.");
+        else 
+            $display("FAILURE: Pipeline integration has errors. Check dump.vcd.");
+        $display("========================================");
 
         $finish;
     end
-
 endmodule

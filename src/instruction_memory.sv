@@ -10,6 +10,9 @@ module instruction_memory #(
     // The memory array
     logic [31:0] mem [0:NUM_WORDS-1];
 
+    initial begin
+        $readmemh("./tb/program.hex", mem);
+    end
     // Byte to word address conversion
     wire [61:0] word_addr = i_addr[63:2];
 
