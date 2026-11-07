@@ -1,4 +1,7 @@
 docs/*
+/docs.md
 outputs/*
 .DS_Store
 dump.vcd
+AGENTS.md
+.slang/

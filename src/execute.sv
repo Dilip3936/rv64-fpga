@@ -1,9 +1,11 @@
+`include "headers/alu_pkg.svh"
+
 module execute_stage (
     // Control signals from Decode
     input  logic [4:0]  i_alu_op,
     input  logic        i_alu_src,   // 1 = use imm as operand B
     input  logic        i_pc_sel,    // 1 = use PC as operand A (AUIPC)
-    input  logic        i_is_word,   // 1 = sign-extend result[31:0] to 64 bits
+    input  logic        i_is_word,   // 1 = word operation with a sign-extended 32-bit result
     input  logic        i_branch,
     input  logic        i_jump,
 
@@ -24,11 +26,27 @@ module execute_stage (
     logic [63:0] alu_result_raw;
     logic        alu_branch_taken;
 
-    // Operand A mux: PC (AUIPC) or rs1 (everything else)
-    assign alu_operand_a = i_pc_sel ? i_pc : i_rs1_data;
+    always_comb begin
+        alu_operand_a = i_pc_sel ? i_pc : i_rs1_data;
+        alu_operand_b = i_alu_src ? i_imm : i_rs2_data;
 
-    // Operand B mux: immediate (I/S/U/J-type) or rs2 (R-type / branches)
-    assign alu_operand_b = i_alu_src ? i_imm : i_rs2_data;
+        // Word shifts use a five-bit count and bit 31 as the arithmetic sign.
+        // Normalize operands before the shared 64-bit ALU; truncation alone
+        // cannot remove upper operand bits that a right shift moves downward.
+        if (i_is_word) begin
+            case (i_alu_op)
+                `ALU_SLL, `ALU_SRL: begin
+                    alu_operand_a = {32'd0, i_rs1_data[31:0]};
+                    alu_operand_b = {59'd0, alu_operand_b[4:0]};
+                end
+                `ALU_SRA: begin
+                    alu_operand_a = {{32{i_rs1_data[31]}}, i_rs1_data[31:0]};
+                    alu_operand_b = {59'd0, alu_operand_b[4:0]};
+                end
+                default: ;
+            endcase
+        end
+    end
 
     alu u_alu (
         .enable       (1'b1),
