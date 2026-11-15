@@ -7,7 +7,10 @@ module cpu_top_pipe (
     logic [31:0] if_instr, id_instr;
 
     logic [63:0] id_rs1_data, id_rs2_data, id_imm;
+    logic [63:0] id_rs1_data_bypassed, id_rs2_data_bypassed;
     logic [63:0] ex_rs1_data, ex_rs2_data, ex_imm;
+    logic [63:0] ex_rs1_data_forwarded, ex_rs2_data_forwarded;
+    logic [63:0] mem_forward_data;
     logic [63:0] ex_alu_result, mem_alu_result, wb_alu_result;
     logic [63:0] mem_rs2_data, mem_read_data, wb_mem_data;
     logic [63:0] wb_data;
@@ -33,9 +36,51 @@ module cpu_top_pipe (
 
     logic stall;
     logic flush;
+    logic id_uses_rs1, id_uses_rs2;
 
-    assign stall = 1'b0;
+    always_comb begin
+        id_uses_rs1 = 1'b0;
+        id_uses_rs2 = 1'b0;
+        case (id_instr[6:0])
+            7'b0110011, 7'b0111011, 7'b0100011, 7'b1100011: begin
+                id_uses_rs1 = 1'b1;
+                id_uses_rs2 = 1'b1;
+            end
+            7'b0010011, 7'b0011011, 7'b0000011, 7'b1100111:
+                id_uses_rs1 = 1'b1;
+            default: ;
+        endcase
+    end
+
     assign flush = ex_branch_taken;
+    assign stall = !flush && ex_mem_read && (ex_rd_addr != 5'd0)
+                   && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
+                       || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+
+    assign mem_forward_data = (mem_wb_sel == 2'b10)
+                              ? (mem_pc + 64'd4) : mem_alu_result;
+
+    always_comb begin
+        ex_rs1_data_forwarded = ex_rs1_data;
+        ex_rs2_data_forwarded = ex_rs2_data;
+
+        // The newer MEM result wins; loads become available through WB.
+        if (mem_reg_write && !mem_mem_read && (mem_rd_addr != 5'd0)
+            && (mem_rd_addr == ex_rs1_addr)) begin
+            ex_rs1_data_forwarded = mem_forward_data;
+        end else if (wb_reg_write && (wb_rd_addr != 5'd0)
+                     && (wb_rd_addr == ex_rs1_addr)) begin
+            ex_rs1_data_forwarded = wb_data;
+        end
+
+        if (mem_reg_write && !mem_mem_read && (mem_rd_addr != 5'd0)
+            && (mem_rd_addr == ex_rs2_addr)) begin
+            ex_rs2_data_forwarded = mem_forward_data;
+        end else if (wb_reg_write && (wb_rd_addr != 5'd0)
+                     && (wb_rd_addr == ex_rs2_addr)) begin
+            ex_rs2_data_forwarded = wb_data;
+        end
+    end
 
     fetch_stage u_fetch (
         .clk             (clk),
@@ -89,10 +134,19 @@ module cpu_top_pipe (
         .o_is_word      (id_is_word)
     );
 
+    // WB and ID/EX update on the same edge, so register-file reads still
+    // contain the old value. Bypass the selected writeback result into ID/EX.
+    assign id_rs1_data_bypassed = (wb_reg_write && (wb_rd_addr != 5'd0)
+                                  && (wb_rd_addr == id_rs1_addr))
+                                  ? wb_data : id_rs1_data;
+    assign id_rs2_data_bypassed = (wb_reg_write && (wb_rd_addr != 5'd0)
+                                  && (wb_rd_addr == id_rs2_addr))
+                                  ? wb_data : id_rs2_data;
+
     pipe_id_ex u_pipe_id_ex (
         .clk            (clk),
         .rst            (rst),
-        .i_flush        (flush),
+        .i_flush        (flush || stall),
         .i_alu_op       (id_alu_op),
         .i_alu_src      (id_alu_src),
         .i_pc_sel       (id_pc_sel),
@@ -106,8 +160,8 @@ module cpu_top_pipe (
         .i_reg_write    (id_reg_write),
         .i_wb_sel       (id_wb_sel),
         .i_pc           (id_pc),
-        .i_rs1_data     (id_rs1_data),
-        .i_rs2_data     (id_rs2_data),
+        .i_rs1_data     (id_rs1_data_bypassed),
+        .i_rs2_data     (id_rs2_data_bypassed),
         .i_imm          (id_imm),
         .i_rs1_addr     (id_rs1_addr),
         .i_rs2_addr     (id_rs2_addr),
@@ -140,8 +194,8 @@ module cpu_top_pipe (
         .i_is_word       (ex_is_word),
         .i_branch        (ex_branch),
         .i_jump          (ex_jump),
-        .i_rs1_data      (ex_rs1_data),
-        .i_rs2_data      (ex_rs2_data),
+        .i_rs1_data      (ex_rs1_data_forwarded),
+        .i_rs2_data      (ex_rs2_data_forwarded),
         .i_imm           (ex_imm),
         .i_pc            (ex_pc),
         .o_alu_result    (ex_alu_result),
@@ -160,7 +214,7 @@ module cpu_top_pipe (
         .i_reg_write    (ex_reg_write),
         .i_wb_sel       (ex_wb_sel),
         .i_alu_result   (ex_alu_result),
-        .i_rs2_data     (ex_rs2_data),
+        .i_rs2_data     (ex_rs2_data_forwarded),
         .i_pc           (ex_pc),
         .i_rd_addr      (ex_rd_addr),
         .o_mem_read     (mem_mem_read),
