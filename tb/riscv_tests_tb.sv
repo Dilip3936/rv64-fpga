@@ -3,6 +3,7 @@
 module riscv_tests_tb;
     logic clk = 1'b0;
     logic rst = 1'b1;
+    logic rv32_mode;
     string imem_file, dmem_file, test_name;
     logic [63:0] pass_pc, fail_pc;
     int max_cycles = 20000;
@@ -10,18 +11,23 @@ module riscv_tests_tb;
 
     cpu_top_pipe u_dut (
         .clk (clk),
-        .rst (rst)
+        .rst (rst),
+        .i_rv32_mode (rv32_mode)
     );
 
     always #5 clk = ~clk;
 
     initial begin
+        rv32_mode = $test$plusargs("rv32");
         if (!$value$plusargs("imem=%s", imem_file)
             || !$value$plusargs("dmem=%s", dmem_file)
             || !$value$plusargs("pass_pc=%h", pass_pc)
             || !$value$plusargs("fail_pc=%h", fail_pc))
             $fatal(1, "Required: +imem=... +dmem=... +pass_pc=... +fail_pc=...");
-        if (!$value$plusargs("test=%s", test_name)) test_name = "rv64ui";
+        if (!$value$plusargs("test=%s", test_name)) begin
+            if (rv32_mode) test_name = "rv32ui";
+            else test_name = "rv64ui";
+        end
         if ($value$plusargs("max_cycles=%d", max_cycles)) begin end
         if (max_cycles <= 0 || pass_pc == fail_pc
             || pass_pc >= 64'd4096 || fail_pc >= 64'd4096
@@ -56,6 +62,8 @@ module riscv_tests_tb;
         // A fetched marker can be wrong-path; only accept it at writeback.
         for (int cycle = 1; cycle <= max_cycles; cycle++) begin
             @(posedge clk);
+            if (u_dut.id_mode_reject && !u_dut.flush && !u_dut.stall)
+                $fatal(1, "FAIL %s mode rejection pc=%h cycles=%0d", test_name, u_dut.id_pc, cycle);
             if (u_dut.wb_reg_write === 1'b1) begin
                 if (u_dut.wb_pc === fail_pc)
                     $fatal(1, "FAIL %s testnum=%0d cycles=%0d", test_name,

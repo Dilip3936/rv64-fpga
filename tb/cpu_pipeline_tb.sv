@@ -35,7 +35,8 @@ module cpu_pipeline_tb;
 
     cpu_top_pipe u_dut (
         .clk (clk),
-        .rst (rst)
+        .rst (rst),
+        .i_rv32_mode (1'b0)
     );
 
     always #5 clk = ~clk;

@@ -1,6 +1,7 @@
 module cpu_top_pipe (
     input logic clk,
-    input logic rst
+    input logic rst,
+    input logic i_rv32_mode
 );
 
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
@@ -11,7 +12,7 @@ module cpu_top_pipe (
     logic [63:0] id_rs1_data_bypassed, id_rs2_data_bypassed;
     logic [63:0] ex_rs1_data, ex_rs2_data, ex_imm;
     logic [63:0] ex_rs1_data_forwarded, ex_rs2_data_forwarded;
-    logic [63:0] mem_forward_data;
+    logic [63:0] mem_forward_data, mem_pc_plus_4;
     logic [63:0] ex_alu_result, mem_alu_result, wb_alu_result;
     logic [63:0] mem_rs2_data, wb_mem_data;
     logic [63:0] wb_data;
@@ -38,6 +39,13 @@ module cpu_top_pipe (
     logic stall;
     logic flush;
     logic id_uses_rs1, id_uses_rs2;
+    logic id_mode_reject;
+    logic rv32_mode;
+
+    // The whole pipeline shares one XLEN until the next reset.
+    always_ff @(posedge clk) begin
+        if (rst) rv32_mode <= i_rv32_mode;
+    end
 
     always_comb begin
         id_uses_rs1 = 1'b0;
@@ -54,12 +62,14 @@ module cpu_top_pipe (
     end
 
     assign flush = ex_branch_taken;
-    assign stall = !flush && ex_mem_read && (ex_rd_addr != 5'd0)
+    assign stall = !flush && !id_mode_reject && ex_mem_read && (ex_rd_addr != 5'd0)
                    && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
                        || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
 
+    assign mem_pc_plus_4 = mem_pc + 64'd4;
     assign mem_forward_data = (mem_wb_sel == 2'b10)
-                              ? (mem_pc + 64'd4) : mem_alu_result;
+                              ? (rv32_mode ? {32'd0, mem_pc_plus_4[31:0]} : mem_pc_plus_4)
+                              : mem_alu_result;
 
     always_comb begin
         ex_rs1_data_forwarded = ex_rs1_data;
@@ -87,6 +97,7 @@ module cpu_top_pipe (
         .clk             (clk),
         .rst             (rst),
         .enable          (!stall),
+        .i_rv32_mode     (rv32_mode),
         .i_branch_taken  (ex_branch_taken),
         .i_branch_target (ex_branch_target),
         .o_pc            (if_pc)
@@ -115,6 +126,8 @@ module cpu_top_pipe (
     decode_stage u_decode (
         .clk            (clk),
         .i_instr        (id_instr),
+        .i_rv32_mode    (rv32_mode),
+        .o_mode_reject  (id_mode_reject),
         .i_rst          (rst),
         .i_wb_reg_we    (wb_reg_write),
         .i_wb_rd_addr   (wb_rd_addr),
@@ -193,6 +206,7 @@ module cpu_top_pipe (
     );
 
     execute_stage u_execute (
+        .i_rv32_mode     (rv32_mode),
         .i_alu_op        (ex_alu_op),
         .i_alu_src       (ex_alu_src),
         .i_pc_sel        (ex_pc_sel),
@@ -265,6 +279,7 @@ module cpu_top_pipe (
     );
 
     write_back_stage u_write_back (
+        .i_rv32_mode  (rv32_mode),
         .i_alu_result (wb_alu_result),
         .i_mem_data   (wb_mem_data),
         .i_mem_size   (wb_mem_size),

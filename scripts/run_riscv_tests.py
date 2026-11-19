@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Build and simulate pinned upstream RV64UI tests (not ACT4 certification)."""
+"""Build and simulate pinned upstream RV32UI or RV64UI tests (not ACT4 certification)."""
 
 import argparse
 import hashlib
@@ -35,7 +35,7 @@ def run(command, log, cwd=ROOT, timeout=60):
     return result.stdout
 
 
-def upstream_sources():
+def upstream_sources(suite):
     archive = WORK / "upstream.tar.gz"
     if not archive.exists():
         print(f"Downloading upstream riscv-tests {COMMIT}", flush=True)
@@ -66,19 +66,25 @@ def upstream_sources():
     (WORK / "source-sha256.json").write_text(json.dumps(manifest, indent=2) + "\n")
     (WORK / "upstream-commit.txt").write_text(COMMIT + "\n")
     tests = sorted(PurePosixPath(name).stem for name in manifest
-                   if PurePosixPath(name).parent == PurePosixPath("isa/rv64ui")
+                   if PurePosixPath(name).parent == PurePosixPath("isa", suite)
                    and name.endswith(".S"))
     return source, tests
 
 
-def elf_sections(path):
-    """Read ELF64 little-endian sections, including zero-initialized NOBITS."""
+def elf_sections(path, xlen):
+    """Read little-endian ELF sections, including zero-initialized NOBITS."""
     content = path.read_bytes()
-    if content[:6] != b"\x7fELF\x02\x01":
-        raise RuntimeError(f"Expected ELF64 little-endian file: {path}")
-    table = struct.unpack_from("<Q", content, 40)[0]
-    entry_size, count, names_index = struct.unpack_from("<HHH", content, 58)
-    headers = [struct.unpack_from("<IIQQQQIIQQ", content, table + i * entry_size)
+    if xlen == 32:
+        elf_class, table_format, table_offset, counts_offset, section_format = (
+            1, "<I", 32, 46, "<IIIIIIIIII")
+    else:
+        elf_class, table_format, table_offset, counts_offset, section_format = (
+            2, "<Q", 40, 58, "<IIQQQQIIQQ")
+    if content[:6] != b"\x7fELF" + bytes((elf_class, 1)):
+        raise RuntimeError(f"Expected ELF{xlen} little-endian file: {path}")
+    table = struct.unpack_from(table_format, content, table_offset)[0]
+    entry_size, count, names_index = struct.unpack_from("<HHH", content, counts_offset)
+    headers = [struct.unpack_from(section_format, content, table + i * entry_size)
                for i in range(count)]
     names_header = headers[names_index]
     names = content[names_header[4]:names_header[4] + names_header[5]]
@@ -98,18 +104,18 @@ def write_hex(path, content, width, fill):
                             for i in range(0, MEM_BYTES, width)))
 
 
-def build_test(name, source):
-    directory = WORK / "build" / name
+def build_test(name, source, directory, xlen):
     directory.mkdir(parents=True, exist_ok=True)
     elf = directory / f"{name}.elf"
+    abi = "ilp32" if xlen == 32 else "lp64"
     run([
-        "clang", "--target=riscv64-unknown-elf", "-march=rv64i", "-mabi=lp64",
+        "clang", f"--target=riscv{xlen}-unknown-elf", f"-march=rv{xlen}i", f"-mabi={abi}",
         "-nostdlib", "-mno-relax", "-fuse-ld=lld",
         f"-I{ADAPTER}", f"-I{source / 'isa/macros/scalar'}",
         f"-Wl,-T,{ADAPTER / 'link.ld'}", "-Wl,--no-relax", "-Wl,--no-check-sections",
-        str(source / "isa/rv64ui" / f"{name}.S"), "-o", str(elf),
+        str(source / "isa" / f"rv{xlen}ui" / f"{name}.S"), "-o", str(elf),
     ], directory / "compile.log")
-    sections = elf_sections(elf)
+    sections = elf_sections(elf, xlen)
     for section_name, section in sections.items():
         if section["flags"] & 2 and section["size"] and section_name not in (".text", ".data", ".bss"):
             raise RuntimeError(f"Unexpected allocated section {section_name}")
@@ -143,7 +149,8 @@ def build_test(name, source):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("tests", nargs="*", help="test names, e.g. add lw; default: all RV64UI")
+    parser.add_argument("tests", nargs="*", help="test names, e.g. add lw; default: selected suite")
+    parser.add_argument("--xlen", type=int, choices=(32, 64), default=64, help="ISA width (default: 64)")
     parser.add_argument("--max-cycles", type=int, default=20000)
     args = parser.parse_args()
     if args.max_cycles <= 0:
@@ -151,18 +158,21 @@ def main():
     for tool in ("clang", "ld.lld", "llvm-nm", "iverilog", "vvp"):
         if not shutil.which(tool):
             raise RuntimeError(f"Required tool not found: {tool}")
-    WORK.mkdir(parents=True, exist_ok=True)
-    source, available = upstream_sources()
+    suite = f"rv{args.xlen}ui"
+    # Keep the default output paths and don't overwrite RV64 images with RV32 builds.
+    work = WORK / suite if args.xlen == 32 else WORK
+    work.mkdir(parents=True, exist_ok=True)
+    source, available = upstream_sources(suite)
     selected = sorted(set(args.tests)) if args.tests else available
     if not selected or set(selected) - set(available):
         raise RuntimeError(f"Unknown/empty test selection: {sorted(set(selected) - set(available))}")
 
-    simulator = WORK / "riscv_tests.vvp"
+    simulator = work / "riscv_tests.vvp"
     run(["iverilog", "-g2012", "-I", str(ROOT), "-s", "riscv_tests_tb",
          "-o", str(simulator), *map(str, sorted((ROOT / "src").glob("*.sv"))),
-         str(ROOT / "tb/riscv_tests_tb.sv")], WORK / "iverilog.log")
+         str(ROOT / "tb/riscv_tests_tb.sv")], work / "iverilog.log")
     # Satisfy the existing RTL initializer in an isolated simulation directory.
-    runtime = WORK / "runtime"
+    runtime = work / "runtime"
     (runtime / "tb").mkdir(parents=True, exist_ok=True)
     (runtime / "tb/program.hex").write_text("00000013\n" * (MEM_BYTES // 4))
     results = []
@@ -172,13 +182,14 @@ def main():
             if name in UNSUPPORTED:
                 result.update(status="UNSUPPORTED", reason=UNSUPPORTED[name])
             else:
-                metadata, reason = build_test(name, source)
+                directory = work / "build" / name
+                metadata, reason = build_test(name, source, directory, args.xlen)
                 if reason:
                     result.update(status="SIZE_BLOCKED", reason=reason)
                 else:
-                    directory = WORK / "build" / name
                     output = run([
                         "vvp", str(simulator), f"+test={name}",
+                        *(["+rv32"] if args.xlen == 32 else []),
                         f"+imem={directory / 'imem.hex'}", f"+dmem={directory / 'dmem.hex'}",
                         f"+pass_pc={metadata['pass_pc']:x}", f"+fail_pc={metadata['fail_pc']:x}",
                         f"+max_cycles={args.max_cycles}",
@@ -196,10 +207,10 @@ def main():
     counts = {status: sum(result["status"] == status for result in results)
               for status in ("PASS", "FAIL", "UNSUPPORTED", "SIZE_BLOCKED")}
     summary = {"upstream_commit": COMMIT, "archive_sha256": ARCHIVE_SHA256,
-               "max_cycles": args.max_cycles, "counts": counts, "results": results}
-    (WORK / "results.json").write_text(json.dumps(summary, indent=2) + "\n")
+               "xlen": args.xlen, "max_cycles": args.max_cycles, "counts": counts, "results": results}
+    (work / "results.json").write_text(json.dumps(summary, indent=2) + "\n")
     print("\n" + " | ".join(f"{status}: {count}" for status, count in counts.items()))
-    print(f"Logs, images and results: {WORK}")
+    print(f"Logs, images and results: {work}")
     return 1 if counts["FAIL"] else (0 if counts["PASS"] else 2)
 
 

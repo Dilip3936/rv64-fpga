@@ -1,4 +1,5 @@
 module write_back_stage (
+    input  logic        i_rv32_mode,
     input  logic [63:0] i_alu_result,
     input  logic [63:0] i_mem_data,
     input  logic [1:0]  i_mem_size,
@@ -10,7 +11,7 @@ module write_back_stage (
 );
 
     logic [63:0] pc_plus_4;
-    logic [63:0] aligned_mem_data, load_data;
+    logic [63:0] aligned_mem_data, load_data, wb_data;
 
     assign pc_plus_4 = i_pc + 64'd4;
     assign aligned_mem_data = i_mem_data >> {i_alu_result[2:0], 3'b000};
@@ -27,11 +28,13 @@ module write_back_stage (
 
     always_comb begin
         case (i_wb_sel)
-            2'b00: o_wb_data = i_alu_result;
-            2'b01: o_wb_data = load_data;
-            2'b10: o_wb_data = pc_plus_4;
-            default: o_wb_data = i_alu_result;
+            2'b00: wb_data = i_alu_result;
+            2'b01: wb_data = load_data;
+            2'b10: wb_data = pc_plus_4;
+            default: wb_data = i_alu_result;
         endcase
     end
+
+    assign o_wb_data = i_rv32_mode ? {32'd0, wb_data[31:0]} : wb_data;
 
 endmodule

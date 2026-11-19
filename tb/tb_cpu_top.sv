@@ -10,7 +10,8 @@ module cpu_top_pipe_tb;
     // Top level instantiation
     cpu_top_pipe uut (
         .clk(clk),
-        .rst(rst)
+        .rst(rst),
+        .i_rv32_mode(1'b0)
     );
 
     // Clock generation
