@@ -8,6 +8,7 @@ module cpu_demo_tb;
     cpu_system u_dut (
         .clk      (clk),
         .rst      (rst),
+        .i_rv32_mode (1'b0),
         .o_done   (done),
         .o_passed (passed)
     );

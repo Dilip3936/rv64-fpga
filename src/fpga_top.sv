@@ -1,8 +1,10 @@
 module fpga_top (
     input  logic i_clk_125mhz,
     input  logic i_reset_button,
+    input  logic i_mode_switch,
     output logic o_led_done,
-    output logic o_led_passed
+    output logic o_led_passed,
+    output logic o_led_rv32
 );
 
     localparam logic [17:0] RESET_RELEASE_CYCLES = 18'd250000;
@@ -12,6 +14,7 @@ module fpga_top (
     (* ASYNC_REG = "TRUE" *) logic [1:0] reset_sync = 2'b11;
     logic [17:0] reset_count = 18'd0;
     logic cpu_reset = 1'b1;
+    (* ASYNC_REG = "TRUE" *) logic sw0_meta = 1'b0, sw0_sync = 1'b0;
 
     IBUF u_clk_input (
         .I (i_clk_125mhz),
@@ -79,11 +82,18 @@ module fpga_top (
         end
     end
 
-    cpu_system u_system (
-        .clk      (cpu_clk),
-        .rst      (cpu_reset),
-        .o_done   (o_led_done),
-        .o_passed (o_led_passed)
+    always_ff @(posedge cpu_clk) begin
+        sw0_meta <= i_mode_switch;
+        sw0_sync <= sw0_meta;
+    end
+
+    cpu_system #(.DUAL_BOOT(1'b1)) u_system (
+        .clk         (cpu_clk),
+        .rst         (cpu_reset),
+        .i_rv32_mode (sw0_sync),
+        .o_rv32_mode (o_led_rv32),
+        .o_done      (o_led_done),
+        .o_passed    (o_led_passed)
     );
 
 endmodule

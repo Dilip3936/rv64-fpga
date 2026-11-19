@@ -1,7 +1,10 @@
-module cpu_top_pipe (
+module cpu_top_pipe #(
+    parameter bit DUAL_BOOT = 1'b0
+)(
     input logic clk,
     input logic rst,
     input logic i_rv32_mode,
+    output logic o_rv32_mode,
     output logic o_store_en,
     output logic [63:0] o_store_addr,
     output logic [1:0] o_store_size,
@@ -50,6 +53,8 @@ module cpu_top_pipe (
     always_ff @(posedge clk) begin
         if (rst) rv32_mode <= i_rv32_mode;
     end
+
+    assign o_rv32_mode = rv32_mode;
 
     always_comb begin
         id_uses_rs1 = 1'b0;
@@ -113,10 +118,11 @@ module cpu_top_pipe (
     );
 
     // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
-    instruction_memory u_imem (
+    instruction_memory #(.DUAL_BOOT(DUAL_BOOT)) u_imem (
         .clk       (clk),
         .i_read_en (!stall && !flush),
         .i_addr    (if_pc),
+        .i_bank    (rv32_mode),
         .o_instr   (if_instr)
     );
 
