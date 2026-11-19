@@ -12,32 +12,36 @@ module data_memory #(
 
     localparam int NUM_DWORDS = MEM_SIZE_BYTES / 8;
     
-    // Memory modeled as 64-bit wide rows
-    logic [63:0] mem [0:NUM_DWORDS-1];
+    localparam int INDEX_BITS = (NUM_DWORDS > 1) ? $clog2(NUM_DWORDS) : 1;
+    localparam logic [60:0] DWORD_LIMIT = 61'(NUM_DWORDS);
+
+    (* ram_style = "block" *) logic [63:0] mem [0:NUM_DWORDS-1];
+    logic [63:0] read_data;
+    logic read_in_range;
+    logic [INDEX_BITS-1:0] row_index;
+    logic addr_in_range;
     
     // Drop the bottom 3 bits to address 64-bit doublewords directly
     wire [60:0] dword_addr = i_addr[63:3];
     
-    // Read: Always returns the aligned 64-bit block
-    always_comb begin
-        if (i_re && (dword_addr < NUM_DWORDS)) begin
-            o_rdata = mem[dword_addr];
-        end else begin
-            o_rdata = 64'd0;
+    assign row_index = dword_addr[INDEX_BITS-1:0];
+    assign addr_in_range = dword_addr < DWORD_LIMIT;
+
+    // The MEM stage issues either a load or a store on any given edge.
+    always_ff @(posedge clk) begin
+        if (i_we) begin
+            if (addr_in_range) begin
+                for (int lane = 0; lane < 8; lane++) begin
+                    if (i_byte_en[lane])
+                        mem[row_index][lane*8 +: 8] <= i_wdata[lane*8 +: 8];
+                end
+            end
+        end else if (i_re) begin
+            read_data     <= mem[row_index];
+            read_in_range <= addr_in_range;
         end
     end
 
-    always_ff @(posedge clk) begin
-        if (i_we && (dword_addr < NUM_DWORDS)) begin
-            if (i_byte_en[0]) mem[dword_addr][7:0]   <= i_wdata[7:0];
-            if (i_byte_en[1]) mem[dword_addr][15:8]  <= i_wdata[15:8];
-            if (i_byte_en[2]) mem[dword_addr][23:16] <= i_wdata[23:16];
-            if (i_byte_en[3]) mem[dword_addr][31:24] <= i_wdata[31:24];
-            if (i_byte_en[4]) mem[dword_addr][39:32] <= i_wdata[39:32];
-            if (i_byte_en[5]) mem[dword_addr][47:40] <= i_wdata[47:40];
-            if (i_byte_en[6]) mem[dword_addr][55:48] <= i_wdata[55:48];
-            if (i_byte_en[7]) mem[dword_addr][63:56] <= i_wdata[63:56];
-        end
-    end
+    assign o_rdata = read_in_range ? read_data : 64'd0;
 
 endmodule

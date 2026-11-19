@@ -1,24 +1,24 @@
 module cpu_top_pipe (
-    input  logic        clk,
-    input  logic        rst,
-    input  logic [63:0] i_dmem_rdata,
-    output logic        o_dmem_read,
-    output logic        o_dmem_write,
-    output logic [63:0] o_dmem_addr,
-    output logic [7:0]  o_dmem_byte_en,
-    output logic [63:0] o_dmem_wdata
+    input logic clk,
+    input logic rst,
+    input logic i_rv32_mode,
+    output logic o_store_en,
+    output logic [63:0] o_store_addr,
+    output logic [1:0] o_store_size,
+    output logic [63:0] o_store_data
 );
 
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
     logic [31:0] if_instr, id_instr;
+    logic id_fetch_valid;
 
     logic [63:0] id_rs1_data, id_rs2_data, id_imm;
     logic [63:0] id_rs1_data_bypassed, id_rs2_data_bypassed;
     logic [63:0] ex_rs1_data, ex_rs2_data, ex_imm;
     logic [63:0] ex_rs1_data_forwarded, ex_rs2_data_forwarded;
-    logic [63:0] mem_forward_data;
+    logic [63:0] mem_forward_data, mem_pc_plus_4;
     logic [63:0] ex_alu_result, mem_alu_result, wb_alu_result;
-    logic [63:0] mem_rs2_data, mem_read_data, wb_mem_data;
+    logic [63:0] mem_rs2_data, wb_mem_data;
     logic [63:0] wb_data;
 
     logic [4:0]  id_rs1_addr, id_rs2_addr, id_rd_addr;
@@ -27,7 +27,7 @@ module cpu_top_pipe (
 
     logic [4:0]  id_alu_op, ex_alu_op;
     logic [1:0]  id_wb_sel, ex_wb_sel, mem_wb_sel, wb_wb_sel;
-    logic [1:0]  id_mem_size, ex_mem_size, mem_mem_size;
+    logic [1:0]  id_mem_size, ex_mem_size, mem_mem_size, wb_mem_size;
 
     logic id_alu_src, id_branch, id_jump, id_mem_read, id_mem_write;
     logic id_reg_write, id_mem_unsigned, id_pc_sel, id_is_word;
@@ -38,11 +38,18 @@ module cpu_top_pipe (
     logic [63:0] ex_branch_target;
 
     logic mem_mem_read, mem_mem_write, mem_mem_unsigned, mem_reg_write;
-    logic wb_reg_write;
+    logic wb_reg_write, wb_mem_unsigned;
 
     logic stall;
     logic flush;
     logic id_uses_rs1, id_uses_rs2;
+    logic id_mode_reject;
+    logic rv32_mode;
+
+    // The whole pipeline shares one XLEN until the next reset.
+    always_ff @(posedge clk) begin
+        if (rst) rv32_mode <= i_rv32_mode;
+    end
 
     always_comb begin
         id_uses_rs1 = 1'b0;
@@ -58,13 +65,20 @@ module cpu_top_pipe (
         endcase
     end
 
+    assign o_store_en = mem_mem_write;
+    assign o_store_addr = mem_alu_result;
+    assign o_store_size = mem_mem_size;
+    assign o_store_data = mem_rs2_data;
+
     assign flush = ex_branch_taken;
-    assign stall = !flush && ex_mem_read && (ex_rd_addr != 5'd0)
+    assign stall = !flush && !id_mode_reject && ex_mem_read && (ex_rd_addr != 5'd0)
                    && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
                        || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
 
+    assign mem_pc_plus_4 = mem_pc + 64'd4;
     assign mem_forward_data = (mem_wb_sel == 2'b10)
-                              ? (mem_pc + 64'd4) : mem_alu_result;
+                              ? (rv32_mode ? {32'd0, mem_pc_plus_4[31:0]} : mem_pc_plus_4)
+                              : mem_alu_result;
 
     always_comb begin
         ex_rs1_data_forwarded = ex_rs1_data;
@@ -92,14 +106,18 @@ module cpu_top_pipe (
         .clk             (clk),
         .rst             (rst),
         .enable          (!stall),
+        .i_rv32_mode     (rv32_mode),
         .i_branch_taken  (ex_branch_taken),
         .i_branch_target (ex_branch_target),
         .o_pc            (if_pc)
     );
 
+    // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
     instruction_memory u_imem (
-        .i_addr  (if_pc),
-        .o_instr (if_instr)
+        .clk       (clk),
+        .i_read_en (!stall && !flush),
+        .i_addr    (if_pc),
+        .o_instr   (if_instr)
     );
 
     pipe_if_id u_pipe_if_id (
@@ -108,14 +126,17 @@ module cpu_top_pipe (
         .i_stall (stall),
         .i_flush (flush),
         .i_pc    (if_pc),
-        .i_instr (if_instr),
         .o_pc    (id_pc),
-        .o_instr (id_instr)
+        .o_valid (id_fetch_valid)
     );
+
+    assign id_instr = id_fetch_valid ? if_instr : 32'h0000_0013;
 
     decode_stage u_decode (
         .clk            (clk),
         .i_instr        (id_instr),
+        .i_rv32_mode    (rv32_mode),
+        .o_mode_reject  (id_mode_reject),
         .i_rst          (rst),
         .i_wb_reg_we    (wb_reg_write),
         .i_wb_rd_addr   (wb_rd_addr),
@@ -194,6 +215,7 @@ module cpu_top_pipe (
     );
 
     execute_stage u_execute (
+        .i_rv32_mode     (rv32_mode),
         .i_alu_op        (ex_alu_op),
         .i_alu_src       (ex_alu_src),
         .i_pc_sel        (ex_pc_sel),
@@ -235,20 +257,15 @@ module cpu_top_pipe (
         .o_rd_addr      (mem_rd_addr)
     );
 
+    // The BRAM read register captures the load row on the same edge as MEM/WB.
     memory_stage u_memory (
+        .clk            (clk),
         .i_mem_read     (mem_mem_read),
         .i_mem_write    (mem_mem_write),
         .i_mem_size     (mem_mem_size),
-        .i_mem_unsigned (mem_mem_unsigned),
         .i_alu_result   (mem_alu_result),
         .i_rs2_data     (mem_rs2_data),
-        .i_dmem_rdata   (i_dmem_rdata),
-        .o_dmem_read    (o_dmem_read),
-        .o_dmem_write   (o_dmem_write),
-        .o_dmem_addr    (o_dmem_addr),
-        .o_dmem_byte_en (o_dmem_byte_en),
-        .o_dmem_wdata   (o_dmem_wdata),
-        .o_mem_data     (mem_read_data)
+        .o_mem_data     (wb_mem_data)
     );
 
     pipe_mem_wb u_pipe_mem_wb (
@@ -257,20 +274,25 @@ module cpu_top_pipe (
         .i_reg_write  (mem_reg_write),
         .i_wb_sel     (mem_wb_sel),
         .i_alu_result (mem_alu_result),
-        .i_mem_data   (mem_read_data),
+        .i_mem_size   (mem_mem_size),
+        .i_mem_unsigned (mem_mem_unsigned),
         .i_pc         (mem_pc),
         .i_rd_addr    (mem_rd_addr),
         .o_reg_write  (wb_reg_write),
         .o_wb_sel     (wb_wb_sel),
         .o_alu_result (wb_alu_result),
-        .o_mem_data   (wb_mem_data),
+        .o_mem_size   (wb_mem_size),
+        .o_mem_unsigned (wb_mem_unsigned),
         .o_pc         (wb_pc),
         .o_rd_addr    (wb_rd_addr)
     );
 
     write_back_stage u_write_back (
+        .i_rv32_mode  (rv32_mode),
         .i_alu_result (wb_alu_result),
         .i_mem_data   (wb_mem_data),
+        .i_mem_size   (wb_mem_size),
+        .i_mem_unsigned (wb_mem_unsigned),
         .i_pc         (wb_pc),
         .i_wb_sel     (wb_wb_sel),
         .o_wb_data    (wb_data)

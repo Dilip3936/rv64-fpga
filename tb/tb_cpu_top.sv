@@ -8,11 +8,10 @@ module cpu_top_pipe_tb;
     integer tests_failed = 0;
 
     // Top level instantiation
-    cpu_system uut (
+    cpu_top_pipe uut (
         .clk(clk),
         .rst(rst),
-        .o_done(),
-        .o_passed()
+        .i_rv32_mode(1'b0)
     );
 
     // Clock generation
@@ -34,15 +33,15 @@ module cpu_top_pipe_tb;
         #250;
 
         // Check if arithmetic and pipeline register handoffs were correct
-        if (uut.u_cpu.u_decode.u_reg_file.reg_array[1] == 64'd15) tests_passed++; else tests_failed++;
-        if (uut.u_cpu.u_decode.u_reg_file.reg_array[2] == 64'd20) tests_passed++; else tests_failed++;
-        if (uut.u_cpu.u_decode.u_reg_file.reg_array[3] == 64'd35) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[1] == 64'd15) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[2] == 64'd20) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[3] == 64'd35) tests_passed++; else tests_failed++;
         
         // Check if memory stage and store instruction worked
-        if (uut.u_dmem.mem[0] == 64'd35) tests_passed++; else tests_failed++;
+        if (uut.u_memory.u_dmem.mem[0] == 64'd35) tests_passed++; else tests_failed++;
         
         // Check if load instruction wrote back properly
-        if (uut.u_cpu.u_decode.u_reg_file.reg_array[4] == 64'd35) tests_passed++; else tests_failed++;
+        if (uut.u_decode.u_reg_file.reg_array[4] == 64'd35) tests_passed++; else tests_failed++;
 
         $display("========================================");
         $display("Tests Passed: %0d", tests_passed);

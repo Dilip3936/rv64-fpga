@@ -2,6 +2,7 @@ module decode_stage (
     input  logic        clk,
     input  logic [31:0] i_instr,
     input  logic        i_rst,
+    input  logic        i_rv32_mode,
 
     input  logic        i_wb_reg_we,
     input  logic [4:0]  i_wb_rd_addr,
@@ -28,7 +29,8 @@ module decode_stage (
     output logic [1:0]  o_mem_size,     // 00=B, 01=H, 10=W, 11=D
     output logic        o_mem_unsigned, // 1 = zero-extend, 0 = sign-extend
     output logic        o_pc_sel,       // 1 = use PC as ALU operand A (AUIPC)
-    output logic        o_is_word       // 1 = truncate ALU result to 32-bit and sign-extend
+    output logic        o_is_word,      // 1 = truncate ALU result to 32-bit and sign-extend
+    output logic        o_mode_reject
 );
 
     assign o_rs1_addr = i_instr[19:15];
@@ -36,7 +38,25 @@ module decode_stage (
     assign o_rd_addr  = i_instr[11:7];
 
     logic [6:0] opcode;
-    assign opcode = i_instr[6:0];
+    logic [2:0] funct3;
+    assign funct3 = i_instr[14:12];
+
+    always_comb begin
+        o_mode_reject = 1'b0;
+        if (i_rv32_mode) begin
+            case (i_instr[6:0])
+                7'b0111011, 7'b0011011: o_mode_reject = 1'b1;
+                7'b0000011: o_mode_reject = (funct3 == 3'b011) || (funct3 == 3'b110);
+                7'b0100011: o_mode_reject = (funct3 == 3'b011);
+                7'b0010011: o_mode_reject = ((funct3 == 3'b001) || (funct3 == 3'b101))
+                                            && i_instr[25];
+                default: ;
+            endcase
+        end
+    end
+
+    // The default decode suppresses side effects; this is not a trap path.
+    assign opcode = o_mode_reject ? 7'd0 : i_instr[6:0];
 
     reg_file u_reg_file (
         .clk          (clk),
