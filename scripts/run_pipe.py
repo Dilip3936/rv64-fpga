@@ -21,6 +21,7 @@ sv_files = [
     "src/pipe_ex_mem.sv", 
     "src/pipe_mem_wb.sv",
     "src/cpu_top.sv", 
+    "src/cpu_system.sv",
     "tb/tb_cpu_top.sv"
 ]
 

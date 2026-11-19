@@ -1,5 +1,4 @@
 module memory_stage (
-    input  logic        clk,
     input  logic        i_mem_read,
     input  logic        i_mem_write,
     
@@ -9,13 +8,18 @@ module memory_stage (
     input  logic [63:0] i_alu_result,   // Memory address
     input  logic [63:0] i_rs2_data,     // Store data from register file
 
+    input  logic [63:0] i_dmem_rdata,
+    output logic        o_dmem_read,
+    output logic        o_dmem_write,
+    output logic [63:0] o_dmem_addr,
+    output logic [7:0]  o_dmem_byte_en,
+    output logic [63:0] o_dmem_wdata,
     output logic [63:0] o_mem_data
 );
 
     logic [7:0]  base_byte_en;
     logic [7:0]  shifted_byte_en;
     logic [63:0] shifted_wdata;
-    logic [63:0] raw_read_data;
     logic [63:0] aligned_read_data;
     
     // Bottom 3 bits dictate the byte offset within the 64-bit doubleword
@@ -33,23 +37,19 @@ module memory_stage (
             endcase
         end
         
-        // Shift the data and the enable mask to align with the correct BRAM lanes
+        // Shift the data and enable mask into the addressed 64-bit row.
         shifted_byte_en = base_byte_en << byte_offset;
         shifted_wdata   = i_rs2_data << ({byte_offset, 3'b000}); // Multiply by 8 to get bit shift
     end
 
-    data_memory u_dmem (
-        .clk       (clk),
-        .i_we      (i_mem_write),
-        .i_re      (i_mem_read),
-        .i_addr    (i_alu_result),
-        .i_byte_en (shifted_byte_en), 
-        .i_wdata   (shifted_wdata),   
-        .o_rdata   (raw_read_data)    
-    );
+    // Reads are combinational; writes are sampled externally on the rising edge.
+    assign o_dmem_read = i_mem_read;
+    assign o_dmem_write = i_mem_write;
+    assign o_dmem_addr = i_alu_result;
+    assign o_dmem_byte_en = shifted_byte_en;
+    assign o_dmem_wdata = shifted_wdata;
 
-    // Shift the 64-bit BRAM block right so the target data starts exactly at bit 0
-    assign aligned_read_data = raw_read_data >> ({byte_offset, 3'b000});
+    assign aligned_read_data = i_dmem_rdata >> ({byte_offset, 3'b000});
     
     always_comb begin
         o_mem_data = 64'd0;

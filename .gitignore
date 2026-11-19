@@ -6,3 +6,5 @@ outputs/*
 dump.vcd
 AGENTS.md
 .slang/
+/webtalk.jou
+/webtalk.log

@@ -1,6 +1,12 @@
 module cpu_top_pipe (
-    input logic clk,
-    input logic rst
+    input  logic        clk,
+    input  logic        rst,
+    input  logic [63:0] i_dmem_rdata,
+    output logic        o_dmem_read,
+    output logic        o_dmem_write,
+    output logic [63:0] o_dmem_addr,
+    output logic [7:0]  o_dmem_byte_en,
+    output logic [63:0] o_dmem_wdata
 );
 
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
@@ -230,13 +236,18 @@ module cpu_top_pipe (
     );
 
     memory_stage u_memory (
-        .clk            (clk),
         .i_mem_read     (mem_mem_read),
         .i_mem_write    (mem_mem_write),
         .i_mem_size     (mem_mem_size),
         .i_mem_unsigned (mem_mem_unsigned),
         .i_alu_result   (mem_alu_result),
         .i_rs2_data     (mem_rs2_data),
+        .i_dmem_rdata   (i_dmem_rdata),
+        .o_dmem_read    (o_dmem_read),
+        .o_dmem_write   (o_dmem_write),
+        .o_dmem_addr    (o_dmem_addr),
+        .o_dmem_byte_en (o_dmem_byte_en),
+        .o_dmem_wdata   (o_dmem_wdata),
         .o_mem_data     (mem_read_data)
     );
 

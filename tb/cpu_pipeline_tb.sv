@@ -33,9 +33,11 @@ module cpu_pipeline_tb;
     integer total_stalls = 0;
     string program_name;
 
-    cpu_top_pipe u_dut (
+    cpu_system u_dut (
         .clk (clk),
-        .rst (rst)
+        .rst (rst),
+        .o_done (),
+        .o_passed ()
     );
 
     always #5 clk = ~clk;
@@ -271,29 +273,29 @@ module cpu_pipeline_tb;
 
     always @(posedge clk) begin
         if (checking && !rst) begin
-            if (u_dut.wb_reg_write && (u_dut.wb_rd_addr != 5'd0)) begin
+            if (u_dut.u_cpu.wb_reg_write && (u_dut.u_cpu.wb_rd_addr != 5'd0)) begin
                 check(actual_writes < expected_writes, "Unexpected register write");
                 if (actual_writes < expected_writes) begin
-                    check({u_dut.wb_pc, u_dut.wb_rd_addr, u_dut.wb_data}
+                    check({u_dut.u_cpu.wb_pc, u_dut.u_cpu.wb_rd_addr, u_dut.u_cpu.wb_data}
                           === {expected_pc[actual_writes], expected_rd[actual_writes], expected_value[actual_writes]},
                           $sformatf("Write %0d: pc=%h x%0d=%h; expected pc=%h x%0d=%h",
-                                    actual_writes, u_dut.wb_pc, u_dut.wb_rd_addr, u_dut.wb_data,
+                                    actual_writes, u_dut.u_cpu.wb_pc, u_dut.u_cpu.wb_rd_addr, u_dut.u_cpu.wb_data,
                                     expected_pc[actual_writes], expected_rd[actual_writes], expected_value[actual_writes]));
                 end
                 actual_writes++;
             end
-            if (u_dut.mem_mem_write) begin
+            if (u_dut.u_cpu.mem_mem_write) begin
                 check(actual_stores < expected_stores, "Unexpected store");
                 if (actual_stores < expected_stores) begin
-                    check({u_dut.mem_pc, u_dut.mem_alu_result,
-                           u_dut.u_memory.shifted_byte_en, u_dut.u_memory.shifted_wdata}
+                    check({u_dut.u_cpu.mem_pc, u_dut.u_cpu.mem_alu_result,
+                           u_dut.u_cpu.u_memory.shifted_byte_en, u_dut.u_cpu.u_memory.shifted_wdata}
                           === {expected_store_pc[actual_stores], expected_store_addr[actual_stores],
                                expected_store_mask[actual_stores], expected_store_data[actual_stores]},
-                          $sformatf("Store %0d: pc=%h addr=%h", actual_stores, u_dut.mem_pc, u_dut.mem_alu_result));
+                          $sformatf("Store %0d: pc=%h addr=%h", actual_stores, u_dut.u_cpu.mem_pc, u_dut.u_cpu.mem_alu_result));
                 end
                 actual_stores++;
             end
-            if (u_dut.stall) actual_stalls++;
+            if (u_dut.u_cpu.stall) actual_stalls++;
         end
     end
 
@@ -307,10 +309,10 @@ module cpu_pipeline_tb;
         rst = 1'b1;
         repeat (2) @(negedge clk);
         for (integer n = 0; n < 1024; n++) begin
-            if (n < program_length) u_dut.u_imem.mem[n] = program_words[n];
-            else u_dut.u_imem.mem[n] = 32'h0000_0013;
+            if (n < program_length) u_dut.u_cpu.u_imem.mem[n] = program_words[n];
+            else u_dut.u_cpu.u_imem.mem[n] = 32'h0000_0013;
         end
-        for (integer n = 0; n < 512; n++) u_dut.u_memory.u_dmem.mem[n] = 64'd0;
+        for (integer n = 0; n < 512; n++) u_dut.u_dmem.mem[n] = 64'd0;
         actual_writes = 0;
         actual_stores = 0;
         actual_stalls = 0;
@@ -325,10 +327,10 @@ module cpu_pipeline_tb;
         check(actual_stalls == expected_stalls,
               $sformatf("Load-use stalls: got %0d, expected %0d", actual_stalls, expected_stalls));
         for (integer n = 0; n < 32; n++)
-            check(u_dut.u_decode.u_reg_file.reg_array[n] === model_regs[n],
-                  $sformatf("Final x%0d: got %h, expected %h", n, u_dut.u_decode.u_reg_file.reg_array[n], model_regs[n]));
+            check(u_dut.u_cpu.u_decode.u_reg_file.reg_array[n] === model_regs[n],
+                  $sformatf("Final x%0d: got %h, expected %h", n, u_dut.u_cpu.u_decode.u_reg_file.reg_array[n], model_regs[n]));
         for (integer n = 0; n < 4096; n++)
-            check(u_dut.u_memory.u_dmem.mem[n/8][8*(n%8) +: 8] === model_memory[n],
+            check(u_dut.u_dmem.mem[n/8][8*(n%8) +: 8] === model_memory[n],
                   $sformatf("Final memory byte %0d mismatch", n));
         if (failures == failures_before) programs_passed++;
         total_model_steps += model_steps;
