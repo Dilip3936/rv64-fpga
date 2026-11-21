@@ -8,6 +8,7 @@ module pipe_id_ex (
     input  logic        i_pc_sel,
     input  logic        i_is_word,
     input  logic        i_branch,
+    input  logic        i_predicted_taken,
     input  logic        i_jump,
     // Memory Controls
     input  logic        i_mem_read,
@@ -32,6 +33,7 @@ module pipe_id_ex (
     output logic        o_pc_sel,
     output logic        o_is_word,
     output logic        o_branch,
+    output logic        o_predicted_taken,
     output logic        o_jump,
     output logic        o_mem_read,
     output logic        o_mem_write,
@@ -55,6 +57,7 @@ module pipe_id_ex (
             o_pc_sel       <= 1'b0;
             o_is_word      <= 1'b0;
             o_branch       <= 1'b0;
+            o_predicted_taken <= 1'b0;
             o_jump         <= 1'b0;
             o_mem_read     <= 1'b0;
             o_mem_write    <= 1'b0;
@@ -75,6 +78,7 @@ module pipe_id_ex (
             o_pc_sel       <= i_pc_sel;
             o_is_word      <= i_is_word;
             o_branch       <= i_branch;
+            o_predicted_taken <= i_predicted_taken;
             o_jump         <= i_jump;
             o_mem_read     <= i_mem_read;
             o_mem_write    <= i_mem_write;

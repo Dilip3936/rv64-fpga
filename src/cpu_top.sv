@@ -10,6 +10,7 @@ module cpu_top_pipe (
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
     logic [31:0] if_instr, id_instr;
     logic id_fetch_valid;
+    logic if_predicted_taken, id_predicted_taken, ex_predicted_taken;
 
     logic [63:0] id_rs1_data, id_rs2_data, id_imm;
     logic [63:0] id_rs1_data_bypassed, id_rs2_data_bypassed;
@@ -34,7 +35,8 @@ module cpu_top_pipe (
     logic ex_alu_src, ex_branch, ex_jump, ex_mem_read, ex_mem_write;
     logic ex_reg_write, ex_mem_unsigned, ex_pc_sel, ex_is_word;
     logic ex_branch_taken;
-    logic [63:0] ex_branch_target;
+    logic [63:0] ex_branch_target, ex_pc_plus_4, ex_redirect_pc;
+    logic ex_btb_update;
 
     logic mem_mem_read, mem_mem_write, mem_mem_unsigned, mem_reg_write;
     logic wb_reg_write, wb_mem_unsigned;
@@ -66,7 +68,11 @@ module cpu_top_pipe (
     end
 
 
-    assign flush = ex_branch_taken;
+    assign flush = ex_jump || (ex_branch && (ex_branch_taken != ex_predicted_taken));
+    assign ex_pc_plus_4 = ex_pc + 64'd4;
+    assign ex_redirect_pc = ex_branch_taken ? ex_branch_target
+                            : (rv32_mode ? {32'd0, ex_pc_plus_4[31:0]} : ex_pc_plus_4);
+    assign ex_btb_update = ex_branch && ex_branch_taken && ex_imm[63];
     assign id_fault = !rst && !flush && !fault_pending && !o_halted
                       && id_fetch_valid && id_illegal;
     assign stop_front = id_fault || fault_pending || o_halted;
@@ -121,9 +127,13 @@ module cpu_top_pipe (
         .rst             (rst),
         .enable          (!stall && !stop_front),
         .i_rv32_mode     (rv32_mode),
-        .i_branch_taken  (ex_branch_taken),
-        .i_branch_target (ex_branch_target),
-        .o_pc            (if_pc)
+        .i_redirect      (flush),
+        .i_redirect_pc   (ex_redirect_pc),
+        .i_btb_update    (ex_btb_update),
+        .i_btb_branch_pc (ex_pc),
+        .i_btb_target    (ex_branch_target),
+        .o_pc            (if_pc),
+        .o_predicted_taken (if_predicted_taken)
     );
 
     // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
@@ -140,7 +150,9 @@ module cpu_top_pipe (
         .i_stall (stall),
         .i_flush (flush || stop_front),
         .i_pc    (if_pc),
+        .i_predicted_taken (if_predicted_taken),
         .o_pc    (id_pc),
+        .o_predicted_taken (id_predicted_taken),
         .o_valid (id_fetch_valid)
     );
 
@@ -193,6 +205,7 @@ module cpu_top_pipe (
         .i_pc_sel       (id_pc_sel),
         .i_is_word      (id_is_word),
         .i_branch       (id_branch),
+        .i_predicted_taken (id_predicted_taken),
         .i_jump         (id_jump),
         .i_mem_read     (id_mem_read),
         .i_mem_write    (id_mem_write),
@@ -212,6 +225,7 @@ module cpu_top_pipe (
         .o_pc_sel       (ex_pc_sel),
         .o_is_word      (ex_is_word),
         .o_branch       (ex_branch),
+        .o_predicted_taken (ex_predicted_taken),
         .o_jump         (ex_jump),
         .o_mem_read     (ex_mem_read),
         .o_mem_write    (ex_mem_write),
