@@ -25,7 +25,7 @@ module fetch_stage (
     assign o_predicted_taken = btb_valid[lookup_index]
                                && (btb_tag[lookup_index] == {o_pc[63:6], o_pc[1:0]});
 
-    // Only resolved, taken backward branches populate the table. Instruction
+    // Only resolved, taken conditional branches populate the table. Instruction
     // memory is fixed during a run, so a matching PC implies the same target.
     always_ff @(posedge clk) begin
         if (rst) begin

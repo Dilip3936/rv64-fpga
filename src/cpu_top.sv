@@ -72,7 +72,7 @@ module cpu_top_pipe (
     assign ex_pc_plus_4 = ex_pc + 64'd4;
     assign ex_redirect_pc = ex_branch_taken ? ex_branch_target
                             : (rv32_mode ? {32'd0, ex_pc_plus_4[31:0]} : ex_pc_plus_4);
-    assign ex_btb_update = ex_branch && ex_branch_taken && ex_imm[63];
+    assign ex_btb_update = ex_branch && ex_branch_taken;
     assign id_fault = !rst && !flush && !fault_pending && !o_halted
                       && id_fetch_valid && id_illegal;
     assign stop_front = id_fault || fault_pending || o_halted;
