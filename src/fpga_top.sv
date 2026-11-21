@@ -1,5 +1,6 @@
 module fpga_top #(
-    parameter bit HOST_LOAD = 1'b0
+    parameter bit HOST_LOAD = 1'b0,
+    parameter logic [31:0] PS_CPU_CLK_HZ = 32'd45454544
 )(
     input  logic i_clk_125mhz,
     input  logic i_ps_cpu_clk,
@@ -27,11 +28,16 @@ module fpga_top #(
     output logic [31:0] o_host_dmem_rdata
 );
 
-    localparam logic [17:0] RESET_RELEASE_CYCLES = 18'd250000;
+    localparam int MMCM_MULT = 8;
+    localparam int MMCM_DIV = 22;
+    localparam logic [31:0] BOARD_CPU_CLK_HZ = (32'd125000000 * MMCM_MULT) / MMCM_DIV;
+    localparam logic [31:0] CPU_CLK_HZ = HOST_LOAD ? PS_CPU_CLK_HZ : BOARD_CPU_CLK_HZ;
+    localparam logic [31:0] RESET_RELEASE_CYCLES = (CPU_CLK_HZ + 32'd99) / 32'd100;
+    localparam int RESET_COUNT_WIDTH = $clog2(RESET_RELEASE_CYCLES);
 
     logic cpu_clk, reset_request;
     (* ASYNC_REG = "TRUE" *) logic [1:0] reset_sync = 2'b11;
-    logic [17:0] reset_count = 18'd0;
+    logic [RESET_COUNT_WIDTH-1:0] reset_count = '0;
     logic cpu_reset = 1'b1;
     (* ASYNC_REG = "TRUE" *) logic sw0_meta = 1'b0, sw0_sync = 1'b0;
 
@@ -39,27 +45,27 @@ module fpga_top #(
         assign cpu_clk = i_ps_cpu_clk;
         assign reset_request = i_reset_button || !i_ps_reset_n;
     end else begin : g_board_clock
-        logic clk_in, clk_feedback, clk_feedback_buf, clk_25mhz, clock_locked;
+        logic clk_in, clk_feedback, clk_feedback_buf, mmcm_cpu_clk, clock_locked;
 
         IBUF u_clk_input (
             .I (i_clk_125mhz),
             .O (clk_in)
         );
 
-        // 125 MHz * 8 = 1000 MHz VCO; divide by 40 for the 25 MHz CPU clock.
+        // 125 MHz * 8 / 22 matches the loader's nominal CPU clock.
         MMCME2_BASE #(
             .BANDWIDTH          ("OPTIMIZED"),
             .CLKIN1_PERIOD      (8.0),
             .DIVCLK_DIVIDE      (1),
-            .CLKFBOUT_MULT_F    (8.0),
-            .CLKOUT0_DIVIDE_F   (40.0),
+            .CLKFBOUT_MULT_F    (real'(MMCM_MULT)),
+            .CLKOUT0_DIVIDE_F   (real'(MMCM_DIV)),
             .STARTUP_WAIT       ("FALSE")
         ) u_mmcm (
             .CLKIN1   (clk_in),
             .CLKFBIN  (clk_feedback_buf),
             .CLKFBOUT (clk_feedback),
             .CLKFBOUTB (),
-            .CLKOUT0  (clk_25mhz),
+            .CLKOUT0  (mmcm_cpu_clk),
             .CLKOUT0B (),
             .CLKOUT1  (),
             .CLKOUT1B (),
@@ -81,7 +87,7 @@ module fpga_top #(
         );
 
         BUFG u_cpu_clock (
-            .I (clk_25mhz),
+            .I (mmcm_cpu_clk),
             .O (cpu_clk)
         );
 
@@ -94,16 +100,16 @@ module fpga_top #(
         else reset_sync <= {reset_sync[0], 1'b0};
     end
 
-    // Require 250,000 stable released cycles (10 ms) before starting the CPU.
+    // Hold reset for at least 10 ms after the clock/reset path is ready.
     always_ff @(posedge cpu_clk or posedge reset_sync[1]) begin
         if (reset_sync[1]) begin
-            reset_count <= 18'd0;
+            reset_count <= '0;
             cpu_reset <= 1'b1;
         end else if (cpu_reset) begin
-            if (reset_count == (RESET_RELEASE_CYCLES - 18'd1)) begin
+            if (reset_count == RESET_COUNT_WIDTH'(RESET_RELEASE_CYCLES - 32'd1)) begin
                 cpu_reset <= 1'b0;
             end else begin
-                reset_count <= reset_count + 18'd1;
+                reset_count <= reset_count + 1'b1;
             end
         end
     end

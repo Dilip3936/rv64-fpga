@@ -24,7 +24,7 @@ apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 \
     -config {make_external {FIXED_IO, DDR} apply_board_preset {1} Master {Disable} Slave {Disable}} [get_bd_cells ps]
 set_property -dict {
     CONFIG.PCW_USE_M_AXI_GP0 1 CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ 100
-    CONFIG.PCW_EN_CLK1_PORT 1 CONFIG.PCW_FPGA1_PERIPHERAL_FREQMHZ 25
+    CONFIG.PCW_EN_CLK1_PORT 1 CONFIG.PCW_FPGA1_PERIPHERAL_FREQMHZ 45
 } [get_bd_cells ps]
 
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 axi
@@ -72,9 +72,12 @@ set_property CONFIG.FREQ_HZ 100000000 $clk_port
 connect_bd_net $clk $clk_port [get_bd_pins {ps/M_AXI_GP0_ACLK axi/ACLK axi/S00_ACLK axi_reset/slowest_sync_clk}]
 connect_bd_net $aresetn [get_bd_pins axi/S00_ARESETN]
 
+set ps_cpu_clk [get_bd_pins ps/FCLK_CLK1]
+# The PS divider may not produce the requested frequency exactly.
+set ps_cpu_clk_hz [get_property CONFIG.FREQ_HZ $ps_cpu_clk]
 set cpu_clk_port [create_bd_port -dir O -type clk ps_cpu_clk]
-set_property CONFIG.FREQ_HZ 25000000 $cpu_clk_port
-connect_bd_net [get_bd_pins ps/FCLK_CLK1] $cpu_clk_port
+set_property CONFIG.FREQ_HZ $ps_cpu_clk_hz $cpu_clk_port
+connect_bd_net $ps_cpu_clk $cpu_clk_port
 set ps_reset_port [create_bd_port -dir O -type rst ps_reset_n]
 connect_bd_net [get_bd_pins ps/FCLK_RESET0_N] $ps_reset_port
 
@@ -101,7 +104,7 @@ generate_target all $bd
 # only the low 12 address bits reach each 4 KiB bank.
 set top_file [file join $out_dir loader_top.v]
 set top [open $top_file w]
-puts $top {module loader_top (
+puts $top [string map [list @PS_CPU_CLK_HZ@ $ps_cpu_clk_hz] {module loader_top (
     input wire i_reset_button,
     input wire i_mode_switch,
     output wire o_led_done,
@@ -187,7 +190,7 @@ puts $top {module loader_top (
         .dmem_dout(dmem_rdata)
     );
 
-    fpga_top #(.HOST_LOAD(1'b1)) u_fpga (
+    fpga_top #(.HOST_LOAD(1'b1), .PS_CPU_CLK_HZ(32'd@PS_CPU_CLK_HZ@)) u_fpga (
         .i_clk_125mhz(1'b0),
         .i_ps_cpu_clk(ps_cpu_clk),
         .i_ps_reset_n(ps_reset_n),
@@ -213,7 +216,7 @@ puts $top {module loader_top (
         .i_host_dmem_wdata(dmem_wdata),
         .o_host_dmem_rdata(dmem_rdata)
     );
-endmodule}
+endmodule}]
 close $top
 
 add_files -norecurse [concat [lsort [glob -directory [file join $repo src] *.sv]] [list $top_file]]
@@ -230,15 +233,16 @@ foreach line [split $board_constraints "\n"] {
         puts $loader_xdc [string map { {[get_pins sw0_meta_reg/D]} {[get_pins u_fpga/sw0_meta_reg/D]} } $line]
     }
 }
-puts $loader_xdc {
-# The control word is held through acknowledgement. Bound its arrival skew
-# to less than the extra CPU request stage.
-set_max_delay -datapath_only 39.000 -from [get_clocks clk_fpga_0] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.control_meta_reg*/D}]
+set control_max_delay [format %.3f [expr {1.0e9 / $ps_cpu_clk_hz - 1.0}]]
+puts $loader_xdc [string map [list @CONTROL_MAX_DELAY@ $control_max_delay] {
+# The control word is held through acknowledgement. Allow one CPU period
+# minus 1 ns for the bits to reach the synchronizer before the extra request stage.
+set_max_delay -datapath_only @CONTROL_MAX_DELAY@ -from [get_clocks clk_fpga_0] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.control_meta_reg*/D}]
 set_false_path -to [get_pins -hierarchical -filter {NAME =~ *g_loader.status_meta_reg*/D}]
 set_max_delay -datapath_only 10.000 -from [get_cells -hierarchical -filter {NAME =~ *g_loader.debug_data_cpu_reg*}] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.debug_data_meta_reg*/D}]
 # Bound the snapshot bus to one PS clock period; DONE is delayed past synchronization.
 set_max_delay -datapath_only 10.000 -from [get_cells -hierarchical -filter {NAME =~ *g_loader.cpu_cycles_reg*}] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.cycles_meta_reg*/D}]
-}
+}]
 close $loader_xdc
 add_files -fileset constrs_1 -norecurse $xdc
 update_compile_order -fileset sources_1
@@ -251,9 +255,15 @@ if {$project_only} {
     return
 }
 
-launch_runs impl_1 -to_step write_bitstream -jobs 4
-wait_on_run impl_1
 set impl [get_runs impl_1]
+set_property -dict {
+    STEPS.PLACE_DESIGN.ARGS.DIRECTIVE Explore
+    STEPS.PHYS_OPT_DESIGN.IS_ENABLED true
+    STEPS.PHYS_OPT_DESIGN.ARGS.DIRECTIVE Explore
+    STEPS.ROUTE_DESIGN.ARGS.DIRECTIVE Explore
+} $impl
+launch_runs $impl -to_step write_bitstream -jobs 4
+wait_on_run $impl
 set status [get_property STATUS $impl]
 if {![string match {write_bitstream Complete!*} $status]} {
     error "Loader implementation failed: $status (see [get_property DIRECTORY $impl])"
