@@ -30,7 +30,7 @@ module decode_stage (
     output logic        o_mem_unsigned, // 1 = zero-extend, 0 = sign-extend
     output logic        o_pc_sel,       // 1 = use PC as ALU operand A (AUIPC)
     output logic        o_is_word,      // 1 = truncate ALU result to 32-bit and sign-extend
-    output logic        o_mode_reject
+    output logic        o_illegal
 );
 
     assign o_rs1_addr = i_instr[19:15];
@@ -39,24 +39,49 @@ module decode_stage (
 
     logic [6:0] opcode;
     logic [2:0] funct3;
+    logic [6:0] funct7;
+    logic legal;
     assign funct3 = i_instr[14:12];
+    assign funct7 = i_instr[31:25];
 
+    // Check the encoding before opcode-based control can enable any side effects.
     always_comb begin
-        o_mode_reject = 1'b0;
-        if (i_rv32_mode) begin
-            case (i_instr[6:0])
-                7'b0111011, 7'b0011011: o_mode_reject = 1'b1;
-                7'b0000011: o_mode_reject = (funct3 == 3'b011) || (funct3 == 3'b110);
-                7'b0100011: o_mode_reject = (funct3 == 3'b011);
-                7'b0010011: o_mode_reject = ((funct3 == 3'b001) || (funct3 == 3'b101))
-                                            && i_instr[25];
-                default: ;
-            endcase
-        end
+        legal = 1'b0;
+        case (i_instr[6:0])
+            7'b0110111, 7'b0010111, 7'b1101111: legal = 1'b1; // LUI, AUIPC, JAL
+            7'b1100111: legal = (funct3 == 3'b000); // JALR
+            7'b1100011: legal = (funct3 != 3'b010) && (funct3 != 3'b011); // Branch
+            7'b0000011: legal = (funct3 != 3'b111)
+                                && (!i_rv32_mode || ((funct3 != 3'b011) && (funct3 != 3'b110)));
+            7'b0100011: legal = (funct3 <= 3'b010) || (!i_rv32_mode && (funct3 == 3'b011));
+            7'b0110011: legal = (funct7 == 7'h00)
+                                || ((funct7 == 7'h20) && ((funct3 == 3'b000) || (funct3 == 3'b101)));
+            7'b0111011: legal = !i_rv32_mode &&
+                                (((funct7 == 7'h00) && ((funct3 == 3'b000) || (funct3 == 3'b001)
+                                                       || (funct3 == 3'b101)))
+                                 || ((funct7 == 7'h20) && ((funct3 == 3'b000) || (funct3 == 3'b101))));
+            7'b0010011: begin
+                case (funct3)
+                    3'b001: legal = (funct7[6:1] == 6'h00) && (!i_rv32_mode || !funct7[0]);
+                    3'b101: legal = ((funct7[6:1] == 6'h00) || (funct7[6:1] == 6'h10))
+                                        && (!i_rv32_mode || !funct7[0]);
+                    default: legal = 1'b1;
+                endcase
+            end
+            7'b0011011: begin
+                case (funct3)
+                    3'b000: legal = !i_rv32_mode;
+                    3'b001: legal = !i_rv32_mode && (funct7 == 7'h00);
+                    3'b101: legal = !i_rv32_mode && ((funct7 == 7'h00) || (funct7 == 7'h20));
+                    default: ;
+                endcase
+            end
+            default: ;
+        endcase
     end
 
-    // The default decode suppresses side effects; this is not a trap path.
-    assign opcode = o_mode_reject ? 7'd0 : i_instr[6:0];
+    assign o_illegal = !legal;
+    assign opcode = legal ? i_instr[6:0] : 7'd0;
 
     reg_file u_reg_file (
         .clk          (clk),
