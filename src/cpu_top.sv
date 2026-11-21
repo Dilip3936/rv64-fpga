@@ -46,7 +46,8 @@ module cpu_top_pipe (
     logic id_uses_rs1, id_uses_rs2;
     logic id_illegal;
     logic rv32_mode;
-    logic id_fault, fault_pending, stop_front;
+    logic id_fault, id_fault_candidate, fault_pending;
+    logic halt_front, discard_front, load_use_hazard;
 
     // The whole pipeline shares one XLEN until the next reset.
     always_ff @(posedge clk) begin
@@ -73,12 +74,16 @@ module cpu_top_pipe (
     assign ex_redirect_pc = ex_branch_taken ? ex_branch_target
                             : (rv32_mode ? {32'd0, ex_pc_plus_4[31:0]} : ex_pc_plus_4);
     assign ex_btb_update = ex_branch && ex_branch_taken;
-    assign id_fault = !rst && !flush && !fault_pending && !o_halted
-                      && id_fetch_valid && id_illegal;
-    assign stop_front = id_fault || fault_pending || o_halted;
-    assign stall = !flush && !stop_front && ex_mem_read && (ex_rd_addr != 5'd0)
-                   && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
-                       || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+    assign id_fault_candidate = !rst && !fault_pending && !o_halted
+                                && id_fetch_valid && id_illegal;
+    assign id_fault = !flush && id_fault_candidate;
+    assign halt_front = fault_pending || o_halted;
+    // Recovery discards younger work even when it suppresses a fault report.
+    assign discard_front = flush || id_fault_candidate || halt_front;
+    assign load_use_hazard = ex_mem_read && (ex_rd_addr != 5'd0)
+                            && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
+                                || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+    assign stall = !discard_front && load_use_hazard;
 
     always_ff @(posedge clk) begin
         if (rst) begin
@@ -125,7 +130,7 @@ module cpu_top_pipe (
     fetch_stage u_fetch (
         .clk             (clk),
         .rst             (rst),
-        .enable          (!stall && !stop_front),
+        .enable          (!halt_front && (flush || (!id_fault_candidate && !load_use_hazard))),
         .i_rv32_mode     (rv32_mode),
         .i_redirect      (flush),
         .i_redirect_pc   (ex_redirect_pc),
@@ -139,7 +144,7 @@ module cpu_top_pipe (
     // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
     instruction_memory u_imem (
         .clk       (clk),
-        .i_read_en (!stall && !flush && !stop_front),
+        .i_read_en (!discard_front && !load_use_hazard),
         .i_addr    (if_pc),
         .o_instr   (if_instr)
     );
@@ -148,7 +153,7 @@ module cpu_top_pipe (
         .clk     (clk),
         .rst     (rst),
         .i_stall (stall),
-        .i_flush (flush || stop_front),
+        .i_flush (discard_front),
         .i_pc    (if_pc),
         .i_predicted_taken (if_predicted_taken),
         .o_pc    (id_pc),
@@ -199,7 +204,7 @@ module cpu_top_pipe (
     pipe_id_ex u_pipe_id_ex (
         .clk            (clk),
         .rst            (rst),
-        .i_flush        (flush || stall || stop_front),
+        .i_flush        (discard_front || load_use_hazard),
         .i_alu_op       (id_alu_op),
         .i_alu_src      (id_alu_src),
         .i_pc_sel       (id_pc_sel),
