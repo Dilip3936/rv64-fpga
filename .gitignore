@@ -1,6 +1,7 @@
 docs/*
 /docs.md
 outputs/*
+.ipynb_checkpoints/
 /vivado/
 .DS_Store
 dump.vcd

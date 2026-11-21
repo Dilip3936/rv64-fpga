@@ -1,5 +1,6 @@
 module cpu_top_pipe #(
-    parameter bit DUAL_BOOT = 1'b0
+    parameter bit DUAL_BOOT = 1'b0,
+    parameter bit HOST_LOAD = 1'b0
 )(
     input logic clk,
     input logic rst,
@@ -8,7 +9,19 @@ module cpu_top_pipe #(
     output logic o_store_en,
     output logic [63:0] o_store_addr,
     output logic [1:0] o_store_size,
-    output logic [63:0] o_store_data
+    output logic [63:0] o_store_data,
+    input  logic        i_mem_cpu_enable,
+    input  logic        i_host_clk,
+    input  logic        i_host_imem_en,
+    input  logic [3:0]  i_host_imem_we,
+    input  logic [11:0] i_host_imem_addr,
+    input  logic [31:0] i_host_imem_wdata,
+    output logic [31:0] o_host_imem_rdata,
+    input  logic        i_host_dmem_en,
+    input  logic [3:0]  i_host_dmem_we,
+    input  logic [11:0] i_host_dmem_addr,
+    input  logic [31:0] i_host_dmem_wdata,
+    output logic [31:0] o_host_dmem_rdata
 );
 
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
@@ -117,13 +130,21 @@ module cpu_top_pipe #(
         .o_pc            (if_pc)
     );
 
-    // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
-    instruction_memory #(.DUAL_BOOT(DUAL_BOOT)) u_imem (
-        .clk       (clk),
-        .i_read_en (!stall && !flush),
-        .i_addr    (if_pc),
-        .i_bank    (rv32_mode),
-        .o_instr   (if_instr)
+    wire mem_cpu_enable = !HOST_LOAD || i_mem_cpu_enable;
+
+    // IF/ID validity masks reset reads; loader HOLD disables the CPU port synchronously.
+    instruction_memory #(.DUAL_BOOT(DUAL_BOOT), .HOST_LOAD(HOST_LOAD)) u_imem (
+        .clk          (clk),
+        .i_read_en    (mem_cpu_enable && !stall && !flush),
+        .i_addr       (if_pc),
+        .i_bank       (rv32_mode),
+        .o_instr      (if_instr),
+        .i_host_clk   (i_host_clk),
+        .i_host_en    (i_host_imem_en),
+        .i_host_we    (i_host_imem_we),
+        .i_host_addr  (i_host_imem_addr),
+        .i_host_wdata (i_host_imem_wdata),
+        .o_host_rdata (o_host_imem_rdata)
     );
 
     pipe_if_id u_pipe_if_id (
@@ -264,14 +285,20 @@ module cpu_top_pipe #(
     );
 
     // The BRAM read register captures the load row on the same edge as MEM/WB.
-    memory_stage u_memory (
+    memory_stage #(.HOST_LOAD(HOST_LOAD)) u_memory (
         .clk            (clk),
-        .i_mem_read     (mem_mem_read),
-        .i_mem_write    (mem_mem_write),
+        .i_mem_read     (mem_cpu_enable && mem_mem_read),
+        .i_mem_write    (mem_cpu_enable && mem_mem_write),
         .i_mem_size     (mem_mem_size),
         .i_alu_result   (mem_alu_result),
         .i_rs2_data     (mem_rs2_data),
-        .o_mem_data     (wb_mem_data)
+        .o_mem_data     (wb_mem_data),
+        .i_host_clk     (i_host_clk),
+        .i_host_en      (i_host_dmem_en),
+        .i_host_we      (i_host_dmem_we),
+        .i_host_addr    (i_host_dmem_addr),
+        .i_host_wdata   (i_host_dmem_wdata),
+        .o_host_rdata   (o_host_dmem_rdata)
     );
 
     pipe_mem_wb u_pipe_mem_wb (

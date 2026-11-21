@@ -1,10 +1,26 @@
-module fpga_top (
+module fpga_top #(
+    parameter bit HOST_LOAD = 1'b0
+)(
     input  logic i_clk_125mhz,
     input  logic i_reset_button,
     input  logic i_mode_switch,
     output logic o_led_done,
     output logic o_led_passed,
-    output logic o_led_rv32
+    output logic o_led_rv32,
+    input  logic        i_host_clk,
+    input  logic        i_host_run,
+    output logic [4:0]  o_host_status,
+    output logic [31:0] o_host_cycles,
+    input  logic        i_host_imem_en,
+    input  logic [3:0]  i_host_imem_we,
+    input  logic [11:0] i_host_imem_addr,
+    input  logic [31:0] i_host_imem_wdata,
+    output logic [31:0] o_host_imem_rdata,
+    input  logic        i_host_dmem_en,
+    input  logic [3:0]  i_host_dmem_we,
+    input  logic [11:0] i_host_dmem_addr,
+    input  logic [31:0] i_host_dmem_wdata,
+    output logic [31:0] o_host_dmem_rdata
 );
 
     localparam logic [17:0] RESET_RELEASE_CYCLES = 18'd250000;
@@ -87,13 +103,61 @@ module fpga_top (
         sw0_sync <= sw0_meta;
     end
 
-    cpu_system #(.DUAL_BOOT(1'b1)) u_system (
-        .clk         (cpu_clk),
-        .rst         (cpu_reset),
-        .i_rv32_mode (sw0_sync),
-        .o_rv32_mode (o_led_rv32),
-        .o_done      (o_led_done),
-        .o_passed    (o_led_passed)
+    logic host_run;
+    if (HOST_LOAD) begin : g_loader
+        (* ASYNC_REG = "TRUE" *) logic run_meta = 1'b0, run_sync = 1'b0;
+        (* ASYNC_REG = "TRUE" *) logic [3:0] status_meta = '0, status_sync = '0;
+        (* ASYNC_REG = "TRUE" *) logic [31:0] cycles_meta = '0, cycles_sync = '0;
+        logic [31:0] cpu_cycles = '0;
+        logic held = 1'b0, host_done = 1'b0;
+
+        always_ff @(posedge cpu_clk) begin
+            run_meta <= i_host_run;
+            run_sync <= run_meta;
+            // Acknowledge only after an edge with CPU reset and both CPU ports disabled.
+            held <= !run_sync;
+            if (cpu_reset || !run_sync) cpu_cycles <= 32'd0;
+            // DONE latches on the completion store edge, so count that edge too.
+            else if (!o_led_done && cpu_cycles != 32'hffff_ffff)
+                cpu_cycles <= cpu_cycles + 32'd1;
+        end
+
+        always_ff @(posedge i_host_clk) begin
+            status_meta <= {o_led_rv32, o_led_passed, o_led_done, held};
+            status_sync <= status_meta;
+            cycles_meta <= cpu_cycles;
+            cycles_sync <= cycles_meta;
+            // Publish DONE one host edge later so the frozen count is settled.
+            host_done <= status_sync[1];
+        end
+        assign host_run = run_sync;
+        assign o_host_status = {1'b1, status_sync[3:2], host_done && status_sync[1], status_sync[0]};
+        assign o_host_cycles = (host_done && status_sync[1]) ? cycles_sync : 32'd0;
+    end else begin : g_demo
+        assign host_run = 1'b1;
+        assign o_host_status = 5'd0;
+        assign o_host_cycles = 32'd0;
+    end
+
+    cpu_system #(.DUAL_BOOT(!HOST_LOAD), .HOST_LOAD(HOST_LOAD)) u_system (
+        .clk               (cpu_clk),
+        .rst               (cpu_reset || !host_run),
+        .i_rv32_mode       (sw0_sync),
+        .o_rv32_mode       (o_led_rv32),
+        .o_done            (o_led_done),
+        .o_passed          (o_led_passed),
+        .i_mem_cpu_enable  (host_run),
+        .i_host_clk        (i_host_clk),
+        .i_host_imem_en    (i_host_imem_en),
+        .i_host_imem_we    (i_host_imem_we),
+        .i_host_imem_addr  (i_host_imem_addr),
+        .i_host_imem_wdata (i_host_imem_wdata),
+        .o_host_imem_rdata (o_host_imem_rdata),
+        .i_host_dmem_en    (i_host_dmem_en),
+        .i_host_dmem_we    (i_host_dmem_we),
+        .i_host_dmem_addr  (i_host_dmem_addr),
+        .i_host_dmem_wdata (i_host_dmem_wdata),
+        .o_host_dmem_rdata (o_host_dmem_rdata)
     );
 
 endmodule

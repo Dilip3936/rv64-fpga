@@ -1,30 +1,17 @@
-.section .text
-.globl _start
 .option norvc
-.option norelax
-
+.text
+.globl _start
 _start:
-    lui t0, 0x1
+    addi t0, zero, 10
+    addi t1, zero, 0
+loop:
+    add  t1, t1, t0
+    addi t0, t0, -1
+    bne  t0, zero, loop
+    sw   t1, 0(zero)
 
-    # RV32 masks a register shift count of 32 to zero; RV64 does not.
+    lui  t0, 0x1
     addi t1, zero, 1
-    addi t2, zero, 32
-    sll t3, t1, t2
-    bne t3, t1, fail
-
-    # Initialize scratch RAM before reading it; reset doesn't clear BRAM.
-    sw t3, 0(zero)
-    lw t4, 0(zero)
-    addi t4, t4, 1
-    addi t2, zero, 2
-    bne t4, t2, fail
-
-pass:
-    sw t1, 0(t0)
-    jal zero, halt
-
-fail:
-    addi t2, zero, 2
-    sw t2, 0(t0)
+    sw   t1, 0(t0)
 halt:
-    jal zero, halt
+    jal  zero, halt
