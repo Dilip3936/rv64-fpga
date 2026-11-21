@@ -1,115 +1,121 @@
+import os
 import sys
+import subprocess
 
-def sign_extend(val, bits):
-    if (val & (1 << (bits - 1))) != 0:
-        val = val - (1 << bits)
-    return val
+TEST_CASES = [
+    (7, -3),     # Positive * Negative
+    (-5, -4),    # Negative * Negative
+    (10, 10),    # Positive * Positive
+    (0, 5),      # Zero * Positive
+    (12, 0),     # Positive * Zero
+    (-8, 6),     # Negative * Positive
+    (1, -1),     # One * Negative One
+    (-1, 1),     # Negative One * One
+    (15, 3),     # Larger Positive
+    (-2, -9)     # Larger Negative
+]
 
-def simulate_riscv(hex_file, out_file):
-    regs = [0] * 32
-    memory = {} # Architecturally, RISC-V memory is always a flat byte array
-            
-    with open(hex_file, 'r') as f:
-        lines = [l.strip() for l in f.readlines() if l.strip()]
-        imem = { (i * 4): int(line, 16) for i, line in enumerate(lines) }
-            
-    pc = 0
-    max_pc = len(lines) * 4
+def generate_addi_hex(rd, val):
+    """Generates a 32-bit RISC-V 'addi rd, x0, val' instruction in hex."""
+    imm12 = val & 0xFFF
+    # opcode=0x13, funct3=0x0, rs1=0
+    inst = (imm12 << 20) | (rd << 7) | 0x13
+    return f"{inst:08x}"
 
-    while pc >= 0 and pc < max_pc:
-        instr = imem.get(pc, 0)
+def write_imem_hex(a, b, filepath):
+    """Writes the multiplication assembly program with specific A and B inputs."""
+    addi_x7 = generate_addi_hex(7, a)
+    addi_x8 = generate_addi_hex(8, b)
+    
+    asm_template = f"""00000093 // addi x1, x0, 0
+{addi_x7} // addi x7, x0, {a}
+{addi_x8} // addi x8, x0, {b}
+0070b023 // sd x7, 0(x1)
+0080b423 // sd x8, 8(x1)
+0000b383 // ld x7, 0(x1)
+0080b403 // ld x8, 8(x1)
+00000493 // addi x9, x0, 0
+02038a63 // beq x7, x0, exit
+02040863 // beq x8, x0, exit
+00804e63 // blt x0, x8, positive
+40800433 // sub x8, x0, x8
+007484b3 // add x9, x9, x7
+fff40413 // addi x8, x8, -1
+fe804ce3 // blt x0, x8, loop1
+409004b3 // sub x9, x0, x9
+00000a63 // beq x0, x0, exit
+007484b3 // add x9, x9, x7
+fff40413 // addi x8, x8, -1
+fe804ce3 // blt x0, x8, loop2
+00000263 // beq x0, x0, exit
+0490b823 // sd x9, 0x50(x1)
+0500b503 // ld x10, 0x50(x1)
+0000006f // jal x0, 0
+"""
+    with open(filepath, 'w') as f:
+        f.write(asm_template)
+
+def read_sim_registers(sim_reg_path):
+    """Parses the register output from the simulation."""
+    actual_state = {}
+    with open(sim_reg_path, 'r') as f:
+        for line in f:
+            if ':' in line:
+                reg_str, val_str = line.strip().split(':')
+                reg_idx = int(reg_str.replace('R', ''))
+                val = int(val_str, 16)
+                actual_state[reg_idx] = val
+    return actual_state
+
+def run_tests():
+    imem_path = "tb/imem.hex"
+    reg_path = "outputs/sim_reg"
+    mask_64 = 0xFFFFFFFFFFFFFFFF
+    
+    print("=== Compiling CPU Design ===")
+    compile_cmd = ["iverilog", "-g2012", "-I", "headers", "-o", "outputs/out"] + \
+                  [os.path.join("src", f) for f in os.listdir("src") if f.endswith(".sv")] + \
+                  ["tb/tb_cpu_top.sv"]
+    
+    if subprocess.run(compile_cmd).returncode != 0:
+        print("Compilation Failed!")
+        sys.exit(1)
+
+    print("\n=== Running 10 Multiplication Test Cases ===")
+    all_passed = True
+    
+    for i, (a, b) in enumerate(TEST_CASES, 1):
+        # 1. Generate Hex for this specific test
+        write_imem_hex(a, b, imem_path)
         
-        opcode = instr & 0x7F
-        rd     = (instr >> 7) & 0x1F
-        funct3 = (instr >> 12) & 0x7
-        rs1    = (instr >> 15) & 0x1F
-        rs2    = (instr >> 20) & 0x1F
-        funct7 = (instr >> 25) & 0x7F
+        # 2. Run the simulation (suppress standard output to keep terminal clean)
+        sim_result = subprocess.run(["vvp", "outputs/out"], capture_output=True, text=True)
         
-        next_pc = pc + 4
+        if "FATAL ERROR" in sim_result.stdout:
+            print(f"Test {i} [{a} * {b}]: HARDWARE ERROR (Boundary violation)")
+            all_passed = False
+            continue
 
-        imm_i = sign_extend((instr >> 20) & 0xFFF, 12)
-        imm_s = sign_extend(((instr >> 25) << 5) | ((instr >> 7) & 0x1F), 12)
-        imm_b = sign_extend((((instr >> 31) & 1) << 12) | (((instr >> 7) & 1) << 11) | 
-                            (((instr >> 25) & 0x3F) << 5) | (((instr >> 8) & 0xF) << 1), 13)
-        imm_u = sign_extend(instr & 0xFFFFF000, 32)
-        imm_j = sign_extend((((instr >> 31) & 1) << 20) | (((instr >> 12) & 0xFF) << 12) | 
-                            (((instr >> 20) & 1) << 11) | (((instr >> 21) & 0x3FF) << 1), 21)
+        # 3. Verify results
+        actual_state = read_sim_registers(reg_path)
+        expected_result = (a * b) & mask_64
+        actual_result = actual_state.get(10, 0) # x10 holds the final loaded answer
+        
+        # Format as signed for printing
+        signed_actual = actual_result if actual_result < (1<<63) else actual_result - (1<<64)
+        expected_signed = a * b
+        
+        if actual_result == expected_result:
+            print(f"Test {i:2d} | {a:3d} * {b:3d} = {expected_signed:4d} | [PASS]")
+        else:
+            print(f"Test {i:2d} | {a:3d} * {b:3d} | [FAIL] Expected {expected_signed}, Got {signed_actual}")
+            all_passed = False
 
-        if opcode == 0x33: # R-Type
-            if funct3 == 0x0 and funct7 == 0x00: regs[rd] = regs[rs1] + regs[rs2]
-            if funct3 == 0x0 and funct7 == 0x20: regs[rd] = regs[rs1] - regs[rs2]
-            
-        elif opcode == 0x13: # I-Type
-            if funct3 == 0x0: regs[rd] = regs[rs1] + imm_i
-            
-        # --- Memory Loads ---
-        elif opcode == 0x03:
-            addr = (regs[rs1] + imm_i) & 0xFFFFFFFFFFFFFFFF
-            if funct3 == 0x0:   # lb
-                regs[rd] = sign_extend(memory.get(addr, 0), 8)
-            elif funct3 == 0x1: # lh
-                val = memory.get(addr, 0) | (memory.get(addr+1, 0) << 8)
-                regs[rd] = sign_extend(val, 16)
-            elif funct3 == 0x2: # lw
-                val = memory.get(addr, 0) | (memory.get(addr+1, 0) << 8) | (memory.get(addr+2, 0) << 16) | (memory.get(addr+3, 0) << 24)
-                regs[rd] = sign_extend(val, 32)
-            elif funct3 == 0x3: # ld
-                val = 0
-                for i in range(8): val |= (memory.get(addr+i, 0) << (i*8))
-                regs[rd] = val
-            elif funct3 == 0x4: # lbu
-                regs[rd] = memory.get(addr, 0)
-            elif funct3 == 0x5: # lhu
-                regs[rd] = memory.get(addr, 0) | (memory.get(addr+1, 0) << 8)
-            elif funct3 == 0x6: # lwu
-                val = memory.get(addr, 0) | (memory.get(addr+1, 0) << 8) | (memory.get(addr+2, 0) << 16) | (memory.get(addr+3, 0) << 24)
-                regs[rd] = val
-                
-        # --- Memory Stores ---
-        elif opcode == 0x23:
-            addr = (regs[rs1] + imm_s) & 0xFFFFFFFFFFFFFFFF
-            val = regs[rs2]
-            if funct3 == 0x0:   # sb
-                memory[addr] = val & 0xFF
-            elif funct3 == 0x1: # sh
-                memory[addr] = val & 0xFF
-                memory[addr+1] = (val >> 8) & 0xFF
-            elif funct3 == 0x2: # sw
-                for i in range(4): memory[addr+i] = (val >> (i*8)) & 0xFF
-            elif funct3 == 0x3: # sd
-                for i in range(8): memory[addr+i] = (val >> (i*8)) & 0xFF
-                
-        elif opcode == 0x63: # Branch
-            taken = False
-            if funct3 == 0x0: taken = (regs[rs1] == regs[rs2])
-            if funct3 == 0x1: taken = (regs[rs1] != regs[rs2])
-            if funct3 == 0x4: taken = (sign_extend(regs[rs1], 64) < sign_extend(regs[rs2], 64))
-            if taken: next_pc = pc + imm_b
-            
-        elif opcode == 0x6F: # JAL
-            if rd != 0: regs[rd] = pc + 4
-            next_pc = pc + imm_j
-            
-        elif opcode == 0x67: # JALR
-            if rd != 0: regs[rd] = pc + 4
-            next_pc = (regs[rs1] + imm_i) & ~1
-            
-        elif opcode == 0x37: # LUI
-            regs[rd] = imm_u
-            
-        elif opcode == 0x17: # AUIPC
-            regs[rd] = pc + imm_u
-
-        regs[0] = 0
-        for i in range(32):
-            regs[i] = regs[i] & 0xFFFFFFFFFFFFFFFF
-        pc = next_pc
-
-    with open(out_file, 'w') as f:
-        for val in regs:
-            f.write(f"{val:016x}\n")
+    if all_passed:
+        print("\nSUCCESS: Hardware multiplier passed all 10 test cases perfectly!")
+    else:
+        print("\nFAILURE: One or more test cases failed.")
+        sys.exit(1)
 
 if __name__ == "__main__":
-    simulate_riscv("tb/imem.hex", "tb/expected_regs.hex")
-    print("Golden Model execution complete. Created expected_regs.hex in tb/ directory.")
+    run_tests()
