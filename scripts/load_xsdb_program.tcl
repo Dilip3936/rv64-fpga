@@ -8,6 +8,8 @@ namespace eval ::rv_loader {
     variable control 0x40002000
     variable status_addr 0x40002008
     variable cycles_addr 0x40003000
+    variable gpr_lo 0x40004000
+    variable gpr_hi 0x40004008
     variable bank_bytes 4096
 }
 
@@ -76,20 +78,26 @@ proc ::rv_loader::load_bank {label base image tx rx} {
     }
 }
 
-proc ::rv_loader::wait_status {description mask bits timeout_ms} {
+proc ::rv_loader::read_word {addr description} {
+    set values [mrd -size w -value $addr]
+    if {[llength $values] != 1 || ![string is wideinteger -strict [lindex $values 0]]} {
+        error "invalid $description: $values"
+    }
+    return [expr {[lindex $values 0] & 0xffffffff}]
+}
+
+proc ::rv_loader::wait_status {description mask bits timeout_ms {any_bits 0}} {
     variable status_addr
     set start [clock clicks -milliseconds]
     set previous -1
-    # Require the relevant GPIO bits to agree on two consecutive samples. In
-    # particular, do not interpret a lone DONE read before PASSED has settled.
+    # Require two matching GPIO samples so PASSED and the debug handshake
+    # have settled. Only interpret debug bits when capability is advertised.
     for {set elapsed 0} {$elapsed < $timeout_ms} {incr elapsed 10} {
-        set values [mrd -size w -value $status_addr]
-        if {[llength $values] != 1 || ![string is wideinteger -strict [lindex $values 0]]} {
-            error "invalid GPIO status read: $values"
-        }
-        set status [expr {[lindex $values 0] & 0x1f}]
+        set status [expr {[read_word $status_addr {GPIO status read}] & 0x1ff}]
+        if {($status & 0x100) == 0} {set status [expr {$status & 0x1f}]}
         if {[clock clicks -milliseconds] - $start >= $timeout_ms} {break}
-        if {$status == $previous && ($status & $mask) == $bits} {return $status}
+        if {$status == $previous && ($status & $mask) == $bits &&
+            ($any_bits == 0 || ($status & $any_bits) != 0)} {return $status}
         set previous $status
         after 10
     }
@@ -99,14 +107,38 @@ proc ::rv_loader::wait_status {description mask bits timeout_ms} {
 proc ::rv_loader::request_hold {} {
     variable control
     mwr -size w $control 0
-    # Reset clears DONE and PASSED; don't carry stale completion into RUN.
-    return [wait_status {CPU HOLD acknowledgement} 0x7 0x1 5000]
+    # Do not carry completion, halt, fault, or the register ack into the next run.
+    return [wait_status {CPU HOLD acknowledgement} 0xe7 0x1 5000]
 }
 
 proc ::rv_loader::check_mode {status expected_mode} {
     set latched_mode [expr {($status & 0x8) ? "rv32" : "rv64"}]
     if {$latched_mode ne $expected_mode} {
         error "requested $expected_mode but the CPU latched $latched_mode; check SW0"
+    }
+}
+
+proc ::rv_loader::print_gprs {halted_status mode} {
+    variable control
+    variable gpr_lo
+    variable gpr_hi
+    memmap -addr $gpr_lo -size 0x1000 -flags 1
+    set toggle [expr {$halted_status & 0x80}]
+    set registers {}
+    for {set index 0} {$index < 32} {incr index} {
+        set toggle [expr {$toggle ^ 0x80}]
+        # Publish the index and request together, keeping RUN and HALT set.
+        mwr -size w $control [expr {($index << 2) | $toggle | 3}]
+        wait_status "GPR x$index acknowledgement" 0x1c1 [expr {0x140 | $toggle}] 5000
+        set low [read_word $gpr_lo "GPR x$index low word"]
+        set high [read_word $gpr_hi "GPR x$index high word"]
+        lappend registers [format "x%-2d  0x%08x%08x" $index $high $low]
+    }
+    puts "GPR snapshot ($mode):"
+    for {set row 0} {$row < 8} {incr row} {
+        puts [format "%s   %s   %s   %s" [lindex $registers $row] \
+            [lindex $registers [expr {$row + 8}]] [lindex $registers [expr {$row + 16}]] \
+            [lindex $registers [expr {$row + 24}]]]
     }
 }
 
@@ -119,6 +151,7 @@ proc ::rv_loader::run {mode program data output} {
     set tx ""
     set rx ""
     set run_requested 0
+    set halt_acknowledged 0
     set code [catch {
         set tx [reserve_temp [file dirname $output] write]
         set rx [reserve_temp [file dirname $output] read]
@@ -132,40 +165,55 @@ proc ::rv_loader::run {mode program data output} {
         load_bank instruction $imem $program $tx $rx
         load_bank data $dmem $data $tx $rx
         puts "Verified both 4 KiB banks while the CPU was held."
-        check_mode [wait_status {CPU still held before RUN} 0x7 0x1 5000] $mode
+        check_mode [wait_status {CPU still held before RUN} 0xe7 0x1 5000] $mode
 
         # A failed write can still have reached the GPIO, so arm cleanup first.
         set run_requested 1
         mwr -size w $control 1
-        wait_status {CPU release from HOLD} 0x1 0x0 5000
-        set completion [wait_status {CPU completion while not held} 0x3 0x2 30000]
+        set released [wait_status {CPU release from HOLD} 0x1 0x0 5000]
+        set halt_acknowledged [expr {($released & 0x140) == 0x140}]
+        set completion [wait_status {CPU DONE or FAULT while not held} 0x1 0x0 30000 0x22]
+        if {($completion & 0x140) == 0x140} {set halt_acknowledged 1}
         check_mode $completion $mode
+        set debug [expr {($completion & 0x100) != 0}]
+        set fault [expr {($completion & 0x20) != 0}]
+        if {$debug} {
+            mwr -size w $control 3
+            set halted [wait_status {CPU HALTED acknowledgement} 0x141 0x140 5000]
+            set halt_acknowledged 1
+            # A fault can arrive while draining after DONE and takes priority.
+            set fault [expr {$fault || ($halted & 0x20) != 0}]
+        }
+
         set cycles unavailable
-        if {$completion & 0x10} {
+        # Normal DONE freezes the count, so it can still be read after HALT.
+        if {!$fault && ($completion & 0x10) != 0} {
             memmap -addr $cycles_addr -size 0x1000 -flags 1
-            set values [mrd -size w -value $cycles_addr]
-            if {[llength $values] != 1 || ![string is wideinteger -strict [lindex $values 0]]} {
-                error "invalid CPU cycle count: $values"
-            }
-            set cycles [expr {[lindex $values 0] & 0xffffffff}]
+            set cycles [read_word $cycles_addr {CPU cycle count}]
             if {$cycles == 0} {error "CPU cycle count was not ready at completion"}
             if {$cycles == 0xffffffff} {append cycles " (counter limit)"}
         }
-        request_hold
-        set run_requested 0
+        if {$debug} {
+            print_gprs $halted $mode
+        } else {
+            request_hold
+            set run_requested 0
+        }
 
-        # HOLD clears completion, so use the captured status, not a new sample.
+        # On legacy builds HOLD clears completion; use the captured result.
         mrd -size w -bin -file $rx $dmem [expr {$bank_bytes / 4}]
         if {[file size $rx] != $bank_bytes} {error "incomplete data bank readback"}
         check_new_output $output
         file rename -- $rx $output
         set rx ""
         puts "Saved $bank_bytes raw data bytes to $output."
+        if {$fault} {error "CPU halted: illegal or unsupported instruction"}
         puts "CPU cycles: $cycles"
         if {($completion & 0x4) == 0} {error "CPU reported failure (completion value 2)"}
         puts "CPU reported PASS ($mode)."
     } message options]
-    if {$run_requested && [catch {request_hold} hold_error]} {
+    # Keep the snapshot (and fault LED) intact once HALTED was acknowledged.
+    if {$run_requested && !$halt_acknowledged && [catch {request_hold} hold_error]} {
         puts stderr "Warning: could not confirm CPU HOLD during cleanup: $hold_error"
     }
     foreach path [list $tx $rx] {
@@ -215,5 +263,9 @@ proc ::rv_loader::main {args} {
 
 set loader_result [catch {::rv_loader::main {*}$argv} loader_message]
 if {$::rv_loader::connected} {catch {disconnect}}
-if {$loader_result} {puts stderr $loader_message}
+if {$loader_result} {
+    # The notebook reads the final diagnostic from the combined output stream.
+    flush stdout
+    puts stderr $loader_message
+}
 exit [expr {$loader_result != 0}]

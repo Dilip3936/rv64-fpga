@@ -3,6 +3,8 @@ module decode_stage (
     input  logic [31:0] i_instr,
     input  logic        i_rst,
     input  logic        i_rv32_mode,
+    input  logic [4:0]  i_debug_reg_addr,
+    output logic [63:0] o_debug_reg_data,
 
     input  logic        i_wb_reg_we,
     input  logic [4:0]  i_wb_rd_addr,
@@ -92,7 +94,9 @@ module decode_stage (
         .rs1_addr     (o_rs1_addr),
         .rs2_addr     (o_rs2_addr),
         .rs1_data     (o_rs1_data),
-        .rs2_data     (o_rs2_data)
+        .rs2_data     (o_rs2_data),
+        .i_debug_addr (i_debug_reg_addr),
+        .o_debug_data (o_debug_reg_data)
     );
 
     imm_gen u_imm_gen (

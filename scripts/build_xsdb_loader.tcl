@@ -24,10 +24,11 @@ apply_bd_automation -rule xilinx.com:bd_rule:processing_system7 \
     -config {make_external {FIXED_IO, DDR} apply_board_preset {1} Master {Disable} Slave {Disable}} [get_bd_cells ps]
 set_property -dict {
     CONFIG.PCW_USE_M_AXI_GP0 1 CONFIG.PCW_FPGA0_PERIPHERAL_FREQMHZ 100
+    CONFIG.PCW_EN_CLK1_PORT 1 CONFIG.PCW_FPGA1_PERIPHERAL_FREQMHZ 25
 } [get_bd_cells ps]
 
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_interconnect:2.1 axi
-set_property -dict {CONFIG.NUM_SI 1 CONFIG.NUM_MI 4} [get_bd_cells axi]
+set_property -dict {CONFIG.NUM_SI 1 CONFIG.NUM_MI 5} [get_bd_cells axi]
 create_bd_cell -type ip -vlnv xilinx.com:ip:proc_sys_reset:5.0 axi_reset
 
 connect_bd_intf_net [get_bd_intf_pins ps/M_AXI_GP0] [get_bd_intf_pins axi/S00_AXI]
@@ -46,12 +47,20 @@ foreach prefix {imem dmem} {
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 gpio
 set_property -dict {
     CONFIG.C_IS_DUAL 1
-    CONFIG.C_GPIO_WIDTH 1 CONFIG.C_ALL_OUTPUTS 1 CONFIG.C_DOUT_DEFAULT 0x00000000
-    CONFIG.C_GPIO2_WIDTH 5 CONFIG.C_ALL_INPUTS_2 1
+    CONFIG.C_GPIO_WIDTH 8 CONFIG.C_ALL_OUTPUTS 1 CONFIG.C_DOUT_DEFAULT 0x00000000
+    CONFIG.C_GPIO2_WIDTH 9 CONFIG.C_ALL_INPUTS_2 1
 } [get_bd_cells gpio]
 create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 cycle_count
 set_property -dict {CONFIG.C_GPIO_WIDTH 32 CONFIG.C_ALL_INPUTS 1} [get_bd_cells cycle_count]
-foreach {name pin} {run gpio/GPIO status gpio/GPIO2 cycles cycle_count/GPIO} {
+create_bd_cell -type ip -vlnv xilinx.com:ip:axi_gpio:2.0 register_readback
+set_property -dict {
+    CONFIG.C_IS_DUAL 1 CONFIG.C_GPIO_WIDTH 32 CONFIG.C_ALL_INPUTS 1
+    CONFIG.C_GPIO2_WIDTH 32 CONFIG.C_ALL_INPUTS_2 1
+} [get_bd_cells register_readback]
+foreach {name pin} {
+    control gpio/GPIO status gpio/GPIO2 cycles cycle_count/GPIO
+    reg_low register_readback/GPIO reg_high register_readback/GPIO2
+} {
     set port [create_bd_intf_port -mode Master -vlnv xilinx.com:interface:gpio_rtl:1.0 $name]
     connect_bd_intf_net $port [get_bd_intf_pins $pin]
 }
@@ -63,12 +72,19 @@ set_property CONFIG.FREQ_HZ 100000000 $clk_port
 connect_bd_net $clk $clk_port [get_bd_pins {ps/M_AXI_GP0_ACLK axi/ACLK axi/S00_ACLK axi_reset/slowest_sync_clk}]
 connect_bd_net $aresetn [get_bd_pins axi/S00_ARESETN]
 
+set cpu_clk_port [create_bd_port -dir O -type clk ps_cpu_clk]
+set_property CONFIG.FREQ_HZ 25000000 $cpu_clk_port
+connect_bd_net [get_bd_pins ps/FCLK_CLK1] $cpu_clk_port
+set ps_reset_port [create_bd_port -dir O -type rst ps_reset_n]
+connect_bd_net [get_bd_pins ps/FCLK_RESET0_N] $ps_reset_port
+
 set ps_data [get_bd_addr_spaces ps/Data]
 foreach {port cell segment offset} {
     M00 imem_ctrl Mem0 0x40000000
     M01 dmem_ctrl Mem0 0x40001000
     M02 gpio Reg 0x40002000
     M03 cycle_count Reg 0x40003000
+    M04 register_readback Reg 0x40004000
 } {
     connect_bd_intf_net [get_bd_intf_pins axi/${port}_AXI] [get_bd_intf_pins $cell/S_AXI]
     connect_bd_net $clk [get_bd_pins [list axi/${port}_ACLK $cell/s_axi_aclk]]
@@ -86,12 +102,12 @@ generate_target all $bd
 set top_file [file join $out_dir loader_top.v]
 set top [open $top_file w]
 puts $top {module loader_top (
-    input wire i_clk_125mhz,
     input wire i_reset_button,
     input wire i_mode_switch,
     output wire o_led_done,
     output wire o_led_passed,
     output wire o_led_rv32,
+    output wire o_led_fault,
     inout wire [14:0] DDR_addr,
     inout wire [2:0] DDR_ba,
     inout wire DDR_cas_n,
@@ -114,9 +130,10 @@ puts $top {module loader_top (
     inout wire FIXED_IO_ps_porb,
     inout wire FIXED_IO_ps_srstb
 );
-    wire host_clk;
-    wire host_run;
-    wire [4:0] host_status;
+    wire host_clk, ps_cpu_clk, ps_reset_n;
+    wire [7:0] host_control;
+    wire [8:0] host_status;
+    wire [63:0] host_reg_data;
     wire [31:0] host_cycles;
     wire [11:0] imem_addr, dmem_addr;
     wire imem_en, dmem_en;
@@ -147,7 +164,11 @@ puts $top {module loader_top (
         .FIXED_IO_ps_porb(FIXED_IO_ps_porb),
         .FIXED_IO_ps_srstb(FIXED_IO_ps_srstb),
         .host_clk(host_clk),
-        .run_tri_o(host_run),
+        .ps_cpu_clk(ps_cpu_clk),
+        .ps_reset_n(ps_reset_n),
+        .control_tri_o(host_control),
+        .reg_low_tri_i(host_reg_data[31:0]),
+        .reg_high_tri_i(host_reg_data[63:32]),
         .status_tri_i(host_status),
         .cycles_tri_i(host_cycles),
         .imem_addr(imem_addr),
@@ -167,14 +188,18 @@ puts $top {module loader_top (
     );
 
     fpga_top #(.HOST_LOAD(1'b1)) u_fpga (
-        .i_clk_125mhz(i_clk_125mhz),
+        .i_clk_125mhz(1'b0),
+        .i_ps_cpu_clk(ps_cpu_clk),
+        .i_ps_reset_n(ps_reset_n),
         .i_reset_button(i_reset_button),
         .i_mode_switch(i_mode_switch),
         .o_led_done(o_led_done),
         .o_led_passed(o_led_passed),
         .o_led_rv32(o_led_rv32),
+        .o_led_fault(o_led_fault),
         .i_host_clk(host_clk),
-        .i_host_run(host_run),
+        .i_host_control(host_control),
+        .o_host_reg_data(host_reg_data),
         .o_host_status(host_status),
         .o_host_cycles(host_cycles),
         .i_host_imem_en(imem_en),
@@ -199,11 +224,18 @@ set board_constraints [read $board_xdc]
 close $board_xdc
 set xdc [file join $out_dir loader_top.xdc]
 set loader_xdc [open $xdc w]
-# Package pins belong to the outer top; only the internal SW0 sink moved.
-puts $loader_xdc [string map { {[get_pins sw0_meta_reg/D]} {[get_pins u_fpga/sw0_meta_reg/D]} } $board_constraints]
+# The loader has no external CPU clock pin. Keep the shared button, switch and LED pins.
+foreach line [split $board_constraints "\n"] {
+    if {[string first i_clk_125mhz $line] < 0} {
+        puts $loader_xdc [string map { {[get_pins sw0_meta_reg/D]} {[get_pins u_fpga/sw0_meta_reg/D]} } $line]
+    }
+}
 puts $loader_xdc {
-# The CPU and PS control/status inputs are asynchronous at the first stage.
-set_false_path -to [get_pins -hierarchical -filter {NAME =~ *g_loader.run_meta_reg/D || NAME =~ *g_loader.status_meta_reg*/D}]
+# The control word is held through acknowledgement. Bound its arrival skew
+# to less than the extra CPU request stage.
+set_max_delay -datapath_only 39.000 -from [get_clocks clk_fpga_0] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.control_meta_reg*/D}]
+set_false_path -to [get_pins -hierarchical -filter {NAME =~ *g_loader.status_meta_reg*/D}]
+set_max_delay -datapath_only 10.000 -from [get_cells -hierarchical -filter {NAME =~ *g_loader.debug_data_cpu_reg*}] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.debug_data_meta_reg*/D}]
 # Bound the snapshot bus to one PS clock period; DONE is delayed past synchronization.
 set_max_delay -datapath_only 10.000 -from [get_cells -hierarchical -filter {NAME =~ *g_loader.cpu_cycles_reg*}] -to [get_pins -hierarchical -filter {NAME =~ *g_loader.cycles_meta_reg*/D}]
 }

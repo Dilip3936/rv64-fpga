@@ -6,6 +6,9 @@ module cpu_top_pipe #(
     input logic rst,
     input logic i_rv32_mode,
     output logic o_rv32_mode,
+    input  logic       i_debug_halt,
+    input  logic [4:0] i_debug_reg_addr,
+    output logic [63:0] o_debug_reg_data,
     output logic o_halted,
     output logic o_fault,
     output logic o_store_en,
@@ -63,7 +66,7 @@ module cpu_top_pipe #(
     logic id_uses_rs1, id_uses_rs2;
     logic id_illegal;
     logic rv32_mode;
-    logic id_fault, fault_pending, stop_front;
+    logic id_fault, debug_halt, halt_pending, fault_pending, stop_front;
 
     // The whole pipeline shares one XLEN until the next reset.
     always_ff @(posedge clk) begin
@@ -92,25 +95,28 @@ module cpu_top_pipe #(
     assign o_store_data = mem_rs2_data;
 
     assign flush = ex_branch_taken;
-    assign id_fault = !rst && !flush && !fault_pending && !o_halted
+    assign id_fault = !rst && !flush && !halt_pending && !o_halted
                       && id_fetch_valid && id_illegal;
-    assign stop_front = id_fault || fault_pending || o_halted;
+    assign debug_halt = HOST_LOAD && !rst && i_debug_halt && !o_halted;
+    assign stop_front = id_fault || debug_halt || halt_pending || o_halted;
     assign stall = !flush && !stop_front && ex_mem_read && (ex_rd_addr != 5'd0)
                    && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
                        || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
 
     always_ff @(posedge clk) begin
         if (rst) begin
+            halt_pending <= 1'b0;
             fault_pending <= 1'b0;
             o_halted <= 1'b0;
             o_fault <= 1'b0;
-        end else if (id_fault) begin
-            fault_pending <= 1'b1;
-        end else if (fault_pending && !(mem_mem_read || mem_mem_write || mem_reg_write)) begin
-            // EX is already empty; the last older WB can finish on this edge.
-            fault_pending <= 1'b0;
+        end else if (!halt_pending && (id_fault || debug_halt)) begin
+            halt_pending <= 1'b1;
+            fault_pending <= id_fault;
+        end else if (halt_pending && !(mem_mem_read || mem_mem_write || mem_reg_write)) begin
+            // EX is empty; the final older WB can finish on this edge.
+            halt_pending <= 1'b0;
             o_halted <= 1'b1;
-            o_fault <= 1'b1;
+            o_fault <= fault_pending;
         end
     end
 
@@ -185,6 +191,8 @@ module cpu_top_pipe #(
         .i_instr        (id_instr),
         .i_rv32_mode    (rv32_mode),
         .o_illegal      (id_illegal),
+        .i_debug_reg_addr (i_debug_reg_addr),
+        .o_debug_reg_data (o_debug_reg_data),
         .i_rst          (rst),
         .i_wb_reg_we    (wb_reg_write),
         .i_wb_rd_addr   (wb_rd_addr),

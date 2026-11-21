@@ -7,7 +7,9 @@ module reg_file(
     input  logic [4:0] rd_addr,
     input  logic [63:0] write_data,
     output logic [63:0] rs1_data,
-    output logic [63:0] rs2_data
+    output logic [63:0] rs2_data,
+    input  logic [4:0] i_debug_addr,
+    output logic [63:0] o_debug_data
 );
 
     logic [63:0] reg_array [31:0]; 
@@ -25,6 +27,7 @@ module reg_file(
     always_comb begin
         rs1_data = reg_array[rs1_addr];
         rs2_data = reg_array[rs2_addr];
+        o_debug_data = reg_array[i_debug_addr];
     end
 
 endmodule
