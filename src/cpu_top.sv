@@ -1,7 +1,10 @@
 module cpu_top_pipe (
     input logic clk,
     input logic rst,
-    input logic i_rv32_mode
+    input logic i_rv32_mode,
+
+    output logic o_halted,
+    output logic o_fault
 );
 
     logic [63:0] if_pc, id_pc, ex_pc, mem_pc, wb_pc;
@@ -39,8 +42,9 @@ module cpu_top_pipe (
     logic stall;
     logic flush;
     logic id_uses_rs1, id_uses_rs2;
-    logic id_mode_reject;
+    logic id_illegal;
     logic rv32_mode;
+    logic id_fault, fault_pending, stop_front;
 
     // The whole pipeline shares one XLEN until the next reset.
     always_ff @(posedge clk) begin
@@ -61,10 +65,29 @@ module cpu_top_pipe (
         endcase
     end
 
+
     assign flush = ex_branch_taken;
-    assign stall = !flush && !id_mode_reject && ex_mem_read && (ex_rd_addr != 5'd0)
+    assign id_fault = !rst && !flush && !fault_pending && !o_halted
+                      && id_fetch_valid && id_illegal;
+    assign stop_front = id_fault || fault_pending || o_halted;
+    assign stall = !flush && !stop_front && ex_mem_read && (ex_rd_addr != 5'd0)
                    && ((id_uses_rs1 && (id_rs1_addr == ex_rd_addr))
                        || (id_uses_rs2 && (id_rs2_addr == ex_rd_addr)));
+
+    always_ff @(posedge clk) begin
+        if (rst) begin
+            fault_pending <= 1'b0;
+            o_halted <= 1'b0;
+            o_fault <= 1'b0;
+        end else if (id_fault) begin
+            fault_pending <= 1'b1;
+        end else if (fault_pending && !(mem_mem_read || mem_mem_write || mem_reg_write)) begin
+            // EX is already empty; the last older WB can finish on this edge.
+            fault_pending <= 1'b0;
+            o_halted <= 1'b1;
+            o_fault <= 1'b1;
+        end
+    end
 
     assign mem_pc_plus_4 = mem_pc + 64'd4;
     assign mem_forward_data = (mem_wb_sel == 2'b10)
@@ -96,7 +119,7 @@ module cpu_top_pipe (
     fetch_stage u_fetch (
         .clk             (clk),
         .rst             (rst),
-        .enable          (!stall),
+        .enable          (!stall && !stop_front),
         .i_rv32_mode     (rv32_mode),
         .i_branch_taken  (ex_branch_taken),
         .i_branch_target (ex_branch_target),
@@ -106,7 +129,7 @@ module cpu_top_pipe (
     // IF/ID validity masks reset reads without putting asynchronous reset on the BRAM enable.
     instruction_memory u_imem (
         .clk       (clk),
-        .i_read_en (!stall && !flush),
+        .i_read_en (!stall && !flush && !stop_front),
         .i_addr    (if_pc),
         .o_instr   (if_instr)
     );
@@ -115,7 +138,7 @@ module cpu_top_pipe (
         .clk     (clk),
         .rst     (rst),
         .i_stall (stall),
-        .i_flush (flush),
+        .i_flush (flush || stop_front),
         .i_pc    (if_pc),
         .o_pc    (id_pc),
         .o_valid (id_fetch_valid)
@@ -127,7 +150,7 @@ module cpu_top_pipe (
         .clk            (clk),
         .i_instr        (id_instr),
         .i_rv32_mode    (rv32_mode),
-        .o_mode_reject  (id_mode_reject),
+        .o_illegal      (id_illegal),
         .i_rst          (rst),
         .i_wb_reg_we    (wb_reg_write),
         .i_wb_rd_addr   (wb_rd_addr),
@@ -164,7 +187,7 @@ module cpu_top_pipe (
     pipe_id_ex u_pipe_id_ex (
         .clk            (clk),
         .rst            (rst),
-        .i_flush        (flush || stall),
+        .i_flush        (flush || stall || stop_front),
         .i_alu_op       (id_alu_op),
         .i_alu_src      (id_alu_src),
         .i_pc_sel       (id_pc_sel),

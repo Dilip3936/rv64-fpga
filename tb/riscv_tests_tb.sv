@@ -3,7 +3,8 @@
 module riscv_tests_tb;
     logic clk = 1'b0;
     logic rst = 1'b1;
-    logic rv32_mode;
+    logic rv32_mode, fault;
+
     string imem_file, dmem_file, test_name;
     logic [63:0] pass_pc, fail_pc;
     int max_cycles = 20000;
@@ -12,7 +13,9 @@ module riscv_tests_tb;
     cpu_top_pipe u_dut (
         .clk (clk),
         .rst (rst),
-        .i_rv32_mode (rv32_mode)
+        .i_rv32_mode (rv32_mode),
+
+        .o_fault (fault)
     );
 
     always #5 clk = ~clk;
@@ -62,8 +65,8 @@ module riscv_tests_tb;
         // A fetched marker can be wrong-path; only accept it at writeback.
         for (int cycle = 1; cycle <= max_cycles; cycle++) begin
             @(posedge clk);
-            if (u_dut.id_mode_reject && !u_dut.flush && !u_dut.stall)
-                $fatal(1, "FAIL %s mode rejection pc=%h cycles=%0d", test_name, u_dut.id_pc, cycle);
+            if (fault)
+                $fatal(1, "FAIL %s illegal instruction cycles=%0d", test_name, cycle);
             if (u_dut.wb_reg_write === 1'b1) begin
                 if (u_dut.wb_pc === fail_pc)
                     $fatal(1, "FAIL %s testnum=%0d cycles=%0d", test_name,
